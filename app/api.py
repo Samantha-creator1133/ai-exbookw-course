@@ -11,6 +11,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.database import initialize_search_schema
+
 
 def _get_database_url() -> str | None:
     database_url = os.getenv("DATABASE_URL")
@@ -46,6 +48,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.database_engine = engine
     try:
+        initialize_search_schema(engine)
         yield
     finally:
         engine.dispose()
@@ -81,6 +84,8 @@ class MoodSearch(BaseModel):
     username: str | None
     mood_text: str
     matched_mood: str | None
+    genre_text: str | None
+    keyword_text: str | None
     created_at: str
     recommendations: list[SearchRecommendation]
 
@@ -89,7 +94,9 @@ class DashboardStats(BaseModel):
     request_count: int
     book_count: int
     mood_count: int
-    search_phrase_count: int
+    keyword_count: int
+    recommended_request_count: int
+    no_result_request_count: int
 
 
 @app.get("/api/users-mood", response_model=list[MoodOption])
@@ -156,7 +163,8 @@ def get_result(mood_id: int = Query(gt=0)) -> MoodResult:
         ) from error
 
 
-@app.get("/api/admin/mood-searches", response_model=list[MoodSearch])
+@app.get("/api/mood-searches", response_model=list[MoodSearch])
+@app.get("/api/admin/mood-searches", response_model=list[MoodSearch], include_in_schema=False)
 def get_mood_searches(limit: int = Query(default=100, ge=1, le=500)) -> list[MoodSearch]:
     """Return recent mood searches and the books recommended for each search."""
     engine: Engine = app.state.database_engine
@@ -166,13 +174,15 @@ def get_mood_searches(limit: int = Query(default=100, ge=1, le=500)) -> list[Moo
                 text(
                     """
                     WITH recent_searches AS (
-                        SELECT id, user_id, mood_text, matched_mood_id, created_at
+                        SELECT id, user_id, mood_text, matched_mood_id,
+                               genre_text, keyword_text, created_at
                         FROM mood_searches
                         ORDER BY created_at DESC, id DESC
                         LIMIT :row_limit
                     )
                     SELECT ms.id, u.username, ms.mood_text,
-                           m.name AS matched_mood, ms.created_at,
+                           m.name AS matched_mood, ms.genre_text, ms.keyword_text,
+                           ms.created_at,
                            b.title AS book_title, b.author AS book_author,
                            r.position
                     FROM recent_searches AS ms
@@ -195,6 +205,8 @@ def get_mood_searches(limit: int = Query(default=100, ge=1, le=500)) -> list[Moo
                     username=row["username"],
                     mood_text=row["mood_text"],
                     matched_mood=row["matched_mood"],
+                    genre_text=row["genre_text"],
+                    keyword_text=row["keyword_text"],
                     created_at=row["created_at"].isoformat(),
                     recommendations=[],
                 )
@@ -213,7 +225,8 @@ def get_mood_searches(limit: int = Query(default=100, ge=1, le=500)) -> list[Moo
         ) from error
 
 
-@app.get("/api/admin/stats", response_model=DashboardStats)
+@app.get("/api/summary", response_model=DashboardStats)
+@app.get("/api/admin/stats", response_model=DashboardStats, include_in_schema=False)
 def get_dashboard_stats() -> DashboardStats:
     """Return live dashboard totals from the catalog and search history."""
     engine: Engine = app.state.database_engine
@@ -224,16 +237,52 @@ def get_dashboard_stats() -> DashboardStats:
                     """
                     SELECT (SELECT COUNT(*) FROM mood_searches) AS request_count,
                            (SELECT COUNT(*) FROM books) AS book_count,
-                           (SELECT COUNT(*) FROM moods) AS mood_count
+                           (
+                               SELECT COUNT(DISTINCT lower(trim(value)))
+                               FROM (
+                                   SELECT name AS value FROM moods
+                                   UNION ALL
+                                   SELECT mood_text AS value
+                                   FROM mood_searches
+                                   WHERE NULLIF(trim(mood_text), '') IS NOT NULL
+                               ) AS all_moods
+                           ) AS mood_count,
+                           (
+                               SELECT COUNT(DISTINCT lower(trim(value)))
+                               FROM (
+                                   SELECT name AS value FROM keywords
+                                   UNION ALL
+                                   SELECT keyword_text AS value
+                                   FROM mood_searches
+                                   WHERE NULLIF(trim(keyword_text), '') IS NOT NULL
+                               ) AS all_keywords
+                           ) AS keyword_count,
+                           (
+                               SELECT COUNT(*)
+                               FROM mood_searches AS ms
+                               WHERE EXISTS (
+                                   SELECT 1 FROM recommendations AS r
+                                   WHERE r.mood_search_id = ms.id
+                               )
+                           ) AS recommended_request_count,
+                           (
+                               SELECT COUNT(*)
+                               FROM mood_searches AS ms
+                               WHERE NOT EXISTS (
+                                   SELECT 1 FROM recommendations AS r
+                                   WHERE r.mood_search_id = ms.id
+                               )
+                           ) AS no_result_request_count
                     """
                 )
             ).mappings().one()
-        # The current bot recognizes the mood catalog names as search phrases.
         return DashboardStats(
             request_count=counts["request_count"],
             book_count=counts["book_count"],
             mood_count=counts["mood_count"],
-            search_phrase_count=counts["mood_count"],
+            keyword_count=counts["keyword_count"],
+            recommended_request_count=counts["recommended_request_count"],
+            no_result_request_count=counts["no_result_request_count"],
         )
     except SQLAlchemyError as error:
         raise HTTPException(
