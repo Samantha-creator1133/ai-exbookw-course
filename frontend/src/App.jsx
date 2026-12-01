@@ -1,24 +1,132 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+
+const NAV_ITEMS = [
+  { id: "overview", label: "Library Overview", icon: "⌂" },
+  { id: "requests", label: "Reader Requests", icon: "▤" },
+  { id: "books", label: "Book Catalog", icon: "▣" },
+  { id: "moods", label: "Moods & Atmospheres", icon: "◌" },
+  { id: "keywords", label: "Keywords", icon: "⌕" },
+  { id: "lab", label: "Recommendation Lab", icon: "⚗" },
+  { id: "analytics", label: "Analytics", icon: "⌁" },
+  { id: "settings", label: "Settings", icon: "⚙" },
+];
+
+const PAGE_COPY = {
+  overview: ["THE ARCHIVE", "The Library Archives", "Explore the stories, moods and reading preferences of your community."],
+  requests: ["READER JOURNAL", "Reader's Journal", "A living register of every story your readers are seeking."],
+  books: ["THE COLLECTION", "Books in the Archive", "Books returned by the mood catalog currently available through the API."],
+  moods: ["ATMOSPHERES", "Moods & Atmospheres", "The feelings kept in the archive and used by the recommendation catalog."],
+  keywords: ["INDEX OF TERMS", "Keywords", "A measured view of the words recorded by the service."],
+  lab: ["THE READING ROOM", "Recommendation Lab", "Explore the books connected to a selected mood in the catalog."],
+  analytics: ["ARCHIVE LEDGER", "Analytics", "A live summary of requests, catalog size and recommendation outcomes."],
+  settings: ["THE DESK", "Settings", "Administrative preferences for The Secret Library."],
+};
 
 async function readJson(response) {
   const data = await response.json();
-  if (!response.ok) throw new Error(data.detail || `Помилка сервера (${response.status})`);
+  if (!response.ok) throw new Error(data.detail || `Server error (${response.status})`);
   return data;
 }
 
-function Loading({ children }) {
-  return <div className="state-box" role="status"><span className="spinner" />{children}</div>;
+function Loading({ label = "Opening the archive" }) {
+  return (
+    <div className="loading-state" role="status" aria-label={label}>
+      <span className="skeleton-line skeleton-line--wide" />
+      <span className="skeleton-line" />
+      <span className="skeleton-line skeleton-line--short" />
+    </div>
+  );
 }
 
-function ErrorBox({ message, retry }) {
-  return <div className="state-box error-box" role="alert"><span>{message}</span><button onClick={retry}>Спробувати ще раз</button></div>;
+function ErrorState({ message, onRetry }) {
+  return (
+    <div className="notice notice--error" role="alert">
+      <span className="notice-mark">!</span>
+      <div><strong>The archive could not be reached</strong><p>{message}</p></div>
+      {onRetry && <button className="button button--quiet" onClick={onRetry}>Try again</button>}
+    </div>
+  );
+}
+
+function EmptyState({ seal = "✧", title, children }) {
+  return (
+    <div className="empty-state">
+      <span className="empty-seal" aria-hidden="true">{seal}</span>
+      <h3>{title}</h3>
+      {children && <p>{children}</p>}
+    </div>
+  );
 }
 
 function formatDate(value) {
-  return new Intl.DateTimeFormat("uk-UA", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+
+function MetricCard({ icon, label, value, detail, accent = "gold" }) {
+  return (
+    <article className="metric-card">
+      <span className={`metric-icon metric-icon--${accent}`} aria-hidden="true">{icon}</span>
+      <span className="metric-label">{label}</span>
+      <strong className="metric-value">{value ?? "—"}</strong>
+      <small>{detail}</small>
+    </article>
+  );
+}
+
+function SectionHeading({ eyebrow, title, subtitle, action }) {
+  return (
+    <div className="section-heading">
+      <div><p className="eyebrow">{eyebrow}</p><h2>{title}</h2>{subtitle && <p className="section-subtitle">{subtitle}</p>}</div>
+      {action}
+    </div>
+  );
+}
+
+function Modal({ title, onClose, children }) {
+  useEffect(() => {
+    const onKeyDown = (event) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="detail-modal" role="dialog" aria-modal="true" aria-label={title}>
+        <button className="modal-close" onClick={onClose} aria-label="Close details">×</button>
+        {children}
+      </section>
+    </div>
+  );
+}
+
+function RequestTable({ rows, onOpen }) {
+  if (!rows.length) {
+    return <EmptyState seal="⌕" title="No entries in this part of the journal">Try changing the filters, or wait for a reader's next request.</EmptyState>;
+  }
+  return (
+    <div className="table-scroll">
+      <table>
+        <thead><tr><th>READER</th><th>MOOD / REQUEST</th><th>GENRE / KEYWORDS</th><th>RECOMMENDED BOOKS</th><th>DATE</th><th><span className="sr-only">Details</span></th></tr></thead>
+        <tbody>{rows.map((search) => (
+          <tr key={search.id}>
+            <td><div className="reader-cell"><span className="reader-seal">{(search.username || "R").replace(/^@/, "").slice(0, 1).toUpperCase()}</span><div><strong>{search.username ? `@${search.username.replace(/^@/, "")}` : "Anonymous reader"}</strong><small>Entry №{search.id}</small></div></div></td>
+            <td><div className="mood-cell">{search.matched_mood && <span className="tag tag--mood">{search.matched_mood}</span>}<span className="request-quote">“{search.mood_text}”</span></div></td>
+            <td><div className="preference-cell"><span>{search.genre_text || <i>Genre not recorded</i>}</span><span>{search.keyword_text || <i>Keyword not recorded</i>}</span></div></td>
+            <td>{search.recommendations?.length ? <div className="recommendation-list">{search.recommendations.map((book, index) => <span key={`${book.title}-${index}`}><strong>{book.title}</strong>{book.author && <small>{book.author}</small>}</span>)}</div> : <span className="no-result"><i className="status-dot" />No books found</span>}</td>
+            <td className="date-cell">{formatDate(search.created_at)}</td>
+            <td><button className="icon-button" onClick={() => onOpen(search)} aria-label={`Open request ${search.id} details`}>↗</button></td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
+  );
 }
 
 export default function App() {
+  const [activeSection, setActiveSection] = useState("overview");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [stats, setStats] = useState(null);
   const [statsLoading, setStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState("");
@@ -36,13 +144,32 @@ export default function App() {
   const [resultLoading, setResultLoading] = useState(false);
   const [resultError, setResultError] = useState("");
   const [resultReload, setResultReload] = useState(0);
+  const [catalogEntries, setCatalogEntries] = useState([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogReload, setCatalogReload] = useState(0);
+  const [userFilter, setUserFilter] = useState("");
+  const [moodFilter, setMoodFilter] = useState("");
+  const [genreFilter, setGenreFilter] = useState("");
+  const [dateOrder, setDateOrder] = useState("newest");
+  const [selectedRequest, setSelectedRequest] = useState(null);
+  const [selectedBook, setSelectedBook] = useState(null);
+
+  useEffect(() => {
+    const syncSectionFromHash = () => {
+      const section = window.location.hash.slice(1);
+      setActiveSection(PAGE_COPY[section] ? section : "overview");
+    };
+    syncSectionFromHash();
+    window.addEventListener("hashchange", syncSectionFromHash);
+    return () => window.removeEventListener("hashchange", syncSectionFromHash);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     setStatsLoading(true);
     setStatsError("");
-    fetch("/api/admin/stats", { signal: controller.signal })
-      .then(readJson).then(setStats)
+    fetch("/api/summary", { signal: controller.signal }).then(readJson).then(setStats)
       .catch((error) => { if (error.name !== "AbortError") setStatsError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setStatsLoading(false); });
     return () => controller.abort();
@@ -52,8 +179,8 @@ export default function App() {
     const controller = new AbortController();
     setSearchesLoading(true);
     setSearchesError("");
-    fetch("/api/admin/mood-searches?limit=100", { signal: controller.signal })
-      .then(readJson).then(setSearches)
+    fetch("/api/mood-searches?limit=500", { signal: controller.signal }).then(readJson)
+      .then((data) => { if (!Array.isArray(data)) throw new Error("The API returned an invalid journal."); setSearches(data); })
       .catch((error) => { if (error.name !== "AbortError") setSearchesError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setSearchesLoading(false); });
     return () => controller.abort();
@@ -63,10 +190,9 @@ export default function App() {
     const controller = new AbortController();
     setMoodsLoading(true);
     setMoodsError("");
-    fetch("/api/users-mood", { signal: controller.signal })
-      .then(readJson)
+    fetch("/api/users-mood", { signal: controller.signal }).then(readJson)
       .then((data) => {
-        if (!Array.isArray(data)) throw new Error("Сервер повернув некоректний список настроїв.");
+        if (!Array.isArray(data)) throw new Error("The API returned an invalid mood list.");
         setMoods(data);
         setSelectedMoodId((current) => current && data.some((mood) => String(mood.id) === current) ? current : data.length ? String(data[0].id) : "");
       })
@@ -80,63 +206,165 @@ export default function App() {
     const controller = new AbortController();
     setResultLoading(true);
     setResultError("");
-    fetch(`/api/result?mood_id=${encodeURIComponent(selectedMoodId)}`, { signal: controller.signal })
-      .then(readJson).then(setResult)
+    fetch(`/api/result?mood_id=${encodeURIComponent(selectedMoodId)}`, { signal: controller.signal }).then(readJson).then(setResult)
       .catch((error) => { if (error.name !== "AbortError") setResultError(error.message); })
       .finally(() => { if (!controller.signal.aborted) setResultLoading(false); });
     return () => controller.abort();
   }, [selectedMoodId, resultReload]);
 
-  return (
-    <div className="dashboard">
-      <aside className="sidebar">
-        <a className="brand" href="#overview"><span className="brand-icon">К</span><span>Книжкова<br />адмінка</span></a>
-        <div className="side-label">РОБОЧИЙ ПРОСТІР</div>
-        <a className="nav-link active" href="#requests"><span>▤</span> Запити користувачів</a>
-        <a className="nav-link" href="#catalog"><span>▣</span> Каталог настроїв</a>
-        <div className="sidebar-bottom"><span className="online-dot" /> API підключено</div>
-      </aside>
+  useEffect(() => {
+    if (activeSection !== "books" || !moods.length || catalogEntries.length) return undefined;
+    const controller = new AbortController();
+    setCatalogLoading(true);
+    setCatalogError("");
+    Promise.all(moods.map((mood) => fetch(`/api/result?mood_id=${encodeURIComponent(mood.id)}`, { signal: controller.signal })
+      .then(readJson).then((data) => ({ mood: data.mood, books: data.books || [] }))))
+      .then((collections) => {
+        const byBook = new Map();
+        collections.forEach(({ mood, books }) => books.forEach((book) => {
+          const key = `${book.title}\u0000${book.author || ""}`;
+          const entry = byBook.get(key) || { ...book, moods: [] };
+          entry.moods.push(mood);
+          byBook.set(key, entry);
+        }));
+        setCatalogEntries([...byBook.values()].sort((a, b) => a.title.localeCompare(b.title)));
+      })
+      .catch((error) => { if (error.name !== "AbortError") setCatalogError(error.message); })
+      .finally(() => { if (!controller.signal.aborted) setCatalogLoading(false); });
+    return () => controller.abort();
+  }, [activeSection, moods, catalogEntries.length, catalogReload]);
 
-      <main className="main-content" id="overview">
+  const filteredSearches = useMemo(() => {
+    const query = userFilter.trim().replace(/^@/, "").toLocaleLowerCase();
+    return [...searches].filter((search) => {
+      const matchesUser = !query || (search.username || "").toLocaleLowerCase().includes(query);
+      const matchesMood = !moodFilter || (search.matched_mood || search.mood_text || "").toLocaleLowerCase() === moodFilter.toLocaleLowerCase();
+      const matchesGenre = !genreFilter || (search.genre_text || "").toLocaleLowerCase() === genreFilter.toLocaleLowerCase();
+      return matchesUser && matchesMood && matchesGenre;
+    }).sort((a, b) => {
+      const delta = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      return dateOrder === "newest" ? -delta : delta;
+    });
+  }, [searches, userFilter, moodFilter, genreFilter, dateOrder]);
+
+  const moodOptions = useMemo(() => [...new Set(searches.map((item) => item.matched_mood || item.mood_text).filter(Boolean))].sort(), [searches]);
+  const genreOptions = useMemo(() => [...new Set(searches.map((item) => item.genre_text).filter(Boolean))].sort(), [searches]);
+  const page = PAGE_COPY[activeSection];
+  const hasApiError = Boolean(statsError || searchesError || moodsError);
+  const apiBusy = statsLoading || searchesLoading || moodsLoading;
+  const apiStatus = hasApiError ? "Connection issue" : apiBusy ? "Checking archive" : "Archive connected";
+
+  function navigate(section) {
+    setActiveSection(section);
+    if (window.location.hash !== `#${section}`) window.location.hash = section;
+    setMobileNavOpen(false);
+    setSelectedRequest(null);
+    setSelectedBook(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function refreshArchive() {
+    setStatsReload((key) => key + 1);
+    setSearchReload((key) => key + 1);
+    setMoodsReload((key) => key + 1);
+    setCatalogEntries([]);
+    setCatalogReload((key) => key + 1);
+  }
+
+  const nav = (
+    <>
+      <div className="brand-lockup"><span className="brand-seal" aria-hidden="true">⚿</span><span><strong>THE SECRET<br />LIBRARY</strong><small>Archives of Stories &amp; Moods</small></span></div>
+      <div className="sidebar-rule"><span>PRIVATE COLLECTION</span></div>
+      <nav className="primary-nav" aria-label="Main navigation">
+        {NAV_ITEMS.map((item) => <button key={item.id} className={`nav-item ${activeSection === item.id ? "is-active" : ""}`} onClick={() => navigate(item.id)} aria-current={activeSection === item.id ? "page" : undefined}><span className="nav-icon" aria-hidden="true">{item.icon}</span><span>{item.label}</span>{item.id === "requests" && searches.length > 0 && <small>{searches.length}</small>}</button>)}
+      </nav>
+      <div className="sidebar-bottom"><div className="connection-line"><span className={`connection-dot ${hasApiError ? "is-error" : apiBusy ? "is-pending" : ""}`} />{apiStatus}</div><div className="profile-block"><span className="profile-seal">E</span><div><strong>Archive Keeper</strong><small>Administrator</small></div><span className="profile-more">⌄</span></div></div>
+    </>
+  );
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">{nav}</aside>
+      {mobileNavOpen && <div className="mobile-nav-backdrop" onClick={() => setMobileNavOpen(false)}><aside className="sidebar sidebar--mobile" onClick={(event) => event.stopPropagation()}>{nav}</aside></div>}
+      <main className="main-content">
         <header className="topbar">
-          <div><p className="breadcrumb">ПАНЕЛЬ КЕРУВАННЯ <span>/</span> ОГЛЯД</p><h1>Огляд</h1></div>
-          <div className="admin-profile"><div className="avatar">A</div><div><strong>Адміністратор</strong><small>Книжковий сервіс</small></div></div>
+          <button className="mobile-menu-button" onClick={() => setMobileNavOpen(true)} aria-label="Open navigation">☰</button>
+          <div className="breadcrumbs"><span>THE SECRET LIBRARY</span><i>/</i>{page[0]}</div>
+          <div className="topbar-actions"><span className="today-stamp">PRIVATE ARCHIVE <i>✦</i></span><button className="button button--quiet top-refresh" onClick={refreshArchive}><span>↻</span> Refresh archive</button></div>
         </header>
 
-        <section className="overview-cards" aria-label="Загальна статистика">
-          <article className="metric-card"><span className="metric-icon violet">↗</span><span className="metric-label">Кількість запитів</span><strong>{statsLoading ? "—" : stats?.request_count ?? "—"}</strong><small>Уся історія mood_searches</small></article>
-          <article className="metric-card"><span className="metric-icon mint">▤</span><span className="metric-label">Книг у бібліотеці</span><strong>{statsLoading ? "—" : stats?.book_count ?? "—"}</strong><small>У каталозі books</small></article>
-          <article className="metric-card"><span className="metric-icon peach">☺</span><span className="metric-label">Можливі настрої та фрази</span><strong>{statsLoading ? "—" : `${stats?.mood_count ?? 0} / ${stats?.search_phrase_count ?? 0}`}</strong><small>Кожен настрій зараз є фразою пошуку</small></article>
-        </section>
-        {statsError && <ErrorBox message={statsError} retry={() => setStatsReload((key) => key + 1)} />}
+        <div className="page-wrap">
+          <section className="page-intro"><div><p className="eyebrow">{page[0]}</p><h1>{page[1]}</h1><p className="page-subtitle">{page[2]}</p></div><div className="intro-stamp"><span>EXBOOKW</span><strong>✦</strong><small>EST. IN STORIES</small></div></section>
 
-        <section className="panel requests-panel" id="requests">
-          <div className="panel-heading">
-            <div><p className="eyebrow">АКТИВНІСТЬ</p><h2>Запити користувачів</h2><p className="panel-subtitle">Історія настроїв і книжкових рекомендацій</p></div>
-            <button className="refresh-button" onClick={() => setSearchReload((key) => key + 1)} aria-label="Оновити запити">⟳ <span>Оновити</span></button>
-          </div>
-          {searchesLoading ? <Loading>Завантажуємо історію запитів…</Loading> : searchesError ? <ErrorBox message={searchesError} retry={() => setSearchReload((key) => key + 1)} /> : searches.length === 0 ? <div className="empty-state"><span>▤</span><strong>Запитів поки немає</strong><p>Коли користувачі почнуть надсилати настрій боту, вони з’являться тут.</p></div> : (
-            <div className="table-scroll"><table><thead><tr><th>КОРИСТУВАЧ</th><th>ЗАПИТ</th><th>ВИЗНАЧЕНИЙ НАСТРІЙ</th><th>РЕКОМЕНДОВАНІ КНИГИ</th><th>ДАТА</th></tr></thead>
-              <tbody>{searches.map((search) => <tr key={search.id}>
-                <td><div className="user-cell"><span className="user-avatar">{(search.username || "?").replace(/^@/, "").slice(0, 1).toUpperCase()}</span><div><strong>{search.username ? `@${search.username.replace(/^@/, "")}` : "Без username"}</strong><small>Запит №{search.id}</small></div></div></td>
-                <td><span className="mood-quote">“{search.mood_text}”</span></td>
-                <td>{search.matched_mood ? <span className="mood-badge">{search.matched_mood}</span> : <span className="unmatched">Не визначено</span>}</td>
-                <td>{search.recommendations.length ? <div className="recommendation-list">{search.recommendations.map((book, index) => <span key={`${book.title}-${index}`}><strong>{book.title}</strong>{book.author && <small>{book.author}</small>}</span>)}</div> : <span className="unmatched">Немає рекомендацій</span>}</td>
-                <td className="date-cell">{formatDate(search.created_at)}</td>
-              </tr>)}</tbody></table></div>
-          )}
-          <div className="table-footer">Показано {searchesLoading ? "—" : searches.length} останніх запитів <span>Джерело: mood_searches</span></div>
-        </section>
+          {activeSection === "overview" && <>
+            <section className="stats-grid" aria-label="Library summary">
+              {statsError ? <div className="span-all"><ErrorState message={statsError} onRetry={() => setStatsReload((key) => key + 1)} /></div> : statsLoading ? <><Loading /><Loading /><Loading /><Loading /></> : <>
+                <MetricCard icon="⌕" label="Reader Requests" value={stats?.request_count} detail="All recorded reader entries" />
+                <MetricCard icon="▣" label="Books in Archive" value={stats?.book_count} detail="Titles in the book collection" accent="paper" />
+                <MetricCard icon="◌" label="Moods & Keywords" value={`${stats?.mood_count ?? "—"} / ${stats?.keyword_count ?? "—"}`} detail="Unique moods / unique keywords" accent="burgundy" />
+                <MetricCard icon="✦" label="Successful Recommendations" value={stats?.recommended_request_count} detail="Requests with one or more books" accent="green" />
+              </>}
+            </section>
+            <section className="panel journal-panel">
+              <SectionHeading eyebrow="RECENTLY ENTERED" title="Reader's Journal" subtitle="The latest requests, kept in order of arrival." action={<button className="button button--quiet" onClick={() => navigate("requests")}>Open journal <span>↗</span></button>} />
+              {searchesLoading ? <Loading label="Loading reader journal" /> : searchesError ? <ErrorState message={searchesError} onRetry={() => setSearchReload((key) => key + 1)} /> : <RequestTable rows={searches.slice(0, 5)} onOpen={setSelectedRequest} />}
+              <div className="panel-footnote"><span>✦</span> {stats?.no_result_request_count ?? "—"} requests currently have no recorded recommendations</div>
+            </section>
+            <section className="welcome-note"><span className="note-key">⚿</span><div><p className="eyebrow">A NOTE FROM THE ARCHIVE</p><p>Every request holds a small clue to what a reader is looking for. Follow the trail through their chosen moods, words and stories.</p></div></section>
+          </>}
 
-        <section className="panel catalog-panel" id="catalog">
-          <div className="panel-heading compact-heading"><div><p className="eyebrow">КАТАЛОГ</p><h2>Перевірка рекомендацій</h2><p className="panel-subtitle">Переглянь книги, пов’язані з настроєм</p></div></div>
-          {moodsLoading ? <Loading>Завантажуємо настрої…</Loading> : moodsError ? <ErrorBox message={moodsError} retry={() => setMoodsReload((key) => key + 1)} /> : moods.length === 0 ? <div className="empty-state"><strong>Каталог настроїв порожній</strong><p>Додай настрої та книги до бази даних, щоб побачити рекомендації.</p></div> : <div className="catalog-content">
-            <label htmlFor="mood-select">Оберіть настрій</label><select id="mood-select" value={selectedMoodId} onChange={(event) => setSelectedMoodId(event.target.value)}>{moods.map((mood) => <option key={mood.id} value={mood.id}>{mood.name}</option>)}</select>
-            <div className="book-results">{resultLoading ? <Loading>Завантажуємо книги…</Loading> : resultError ? <ErrorBox message={resultError} retry={() => setResultReload((key) => key + 1)} /> : result?.books?.length ? result.books.map((book, index) => <article className="book-row" key={`${book.title}-${index}`}><span className="book-index">{String(index + 1).padStart(2, "0")}</span><div><strong>{book.title}</strong><small>{book.author || "Автор невідомий"}</small>{book.description && <p>{book.description}</p>}</div></article>) : <p className="no-books">Для цього настрою поки немає рекомендованих книг.</p>}</div>
-          </div>}
-        </section>
-        <footer className="footer"><span>Книжкова адмінка</span><span>Дані оновлюються з Neon</span></footer>
+          {activeSection === "requests" && <section className="panel journal-panel">
+            <SectionHeading eyebrow="READER JOURNAL" title="Requests & recommendations" subtitle="Search, filter and inspect recent reader entries." action={<button className="button button--gold" onClick={refreshArchive}><span>↻</span> Refresh</button>} />
+            <div className="filter-bar"><label className="search-field"><span>⌕</span><input value={userFilter} onChange={(event) => setUserFilter(event.target.value)} placeholder="Search by username" aria-label="Search by username" /></label>
+              <label><span className="sr-only">Filter by mood</span><select value={moodFilter} onChange={(event) => setMoodFilter(event.target.value)}><option value="">All moods</option>{moodOptions.map((mood) => <option key={mood}>{mood}</option>)}</select></label>
+              <label><span className="sr-only">Filter by genre</span><select value={genreFilter} onChange={(event) => setGenreFilter(event.target.value)}><option value="">All genres</option>{genreOptions.map((genre) => <option key={genre}>{genre}</option>)}</select></label>
+              <button className="button button--quiet sort-button" onClick={() => setDateOrder((value) => value === "newest" ? "oldest" : "newest")}>Date: {dateOrder === "newest" ? "newest first ↓" : "oldest first ↑"}</button>
+            </div>
+            {searchesLoading ? <Loading label="Loading reader journal" /> : searchesError ? <ErrorState message={searchesError} onRetry={() => setSearchReload((key) => key + 1)} /> : <RequestTable rows={filteredSearches} onOpen={setSelectedRequest} />}
+            <div className="panel-footnote">Showing {searchesLoading ? "—" : filteredSearches.length} of {searchesLoading ? "—" : searches.length} entries · newest records are loaded first</div>
+          </section>}
+
+          {activeSection === "books" && <section className="collection-section">
+            <div className="collection-note"><span>ⓘ</span><p>The current API provides up to five books per mood. This shelf contains the books returned by those catalog endpoints; full-catalog tags are not available yet.</p></div>
+            {moodsError ? <ErrorState message={moodsError} onRetry={() => setMoodsReload((key) => key + 1)} /> : catalogError ? <ErrorState message={catalogError} onRetry={() => { setCatalogEntries([]); setCatalogReload((key) => key + 1); }} /> : catalogLoading || moodsLoading ? <div className="book-grid">{[0, 1, 2, 3].map((key) => <div className="book-skeleton" key={key}><span /><div><i /><i /><i /></div></div>)}</div> : !catalogEntries.length ? <EmptyState seal="▣" title="The shelves are quiet">No books were returned by the available mood catalog endpoints.</EmptyState> : <div className="book-grid">{catalogEntries.map((book) => <button className="book-card" key={`${book.title}-${book.author || ""}`} onClick={() => setSelectedBook(book)}>
+              <span className="book-cover">{book.cover_url ? <img src={book.cover_url} alt={`Cover of ${book.title}`} /> : <span className="cover-placeholder"><i>THE SECRET LIBRARY</i><strong>{book.title.slice(0, 1)}</strong><small>ARCHIVE EDITION</small></span>}</span>
+              <span className="book-card-copy"><strong>{book.title}</strong><small>{book.author || "Author not recorded"}</small><span className="tag-row">{book.moods.map((mood) => <i className="tag tag--mood" key={mood}>{mood}</i>)}</span></span>
+            </button>)}</div>}
+          </section>}
+
+          {activeSection === "moods" && <section className="panel collection-panel"><SectionHeading eyebrow="INDEX OF FEELINGS" title="Moods kept in the archive" subtitle="These are the moods currently returned by the service API." action={<button className="button button--quiet" onClick={() => setMoodsReload((key) => key + 1)}>↻ Refresh list</button>} />
+            {moodsLoading ? <Loading label="Loading moods" /> : moodsError ? <ErrorState message={moodsError} onRetry={() => setMoodsReload((key) => key + 1)} /> : moods.length ? <div className="mood-cloud">{moods.map((mood, index) => <button className="mood-tile" key={mood.id} onClick={() => { setSelectedMoodId(String(mood.id)); navigate("lab"); }}><span className="mood-number">{String(index + 1).padStart(2, "0")}</span><strong>{mood.name}</strong><span>Explore matching books ↗</span></button>)}</div> : <EmptyState seal="◌" title="No moods in the catalog">The API returned an empty mood list.</EmptyState>}
+          </section>}
+
+          {activeSection === "keywords" && <section className="panel collection-panel"><SectionHeading eyebrow="INDEX OF TERMS" title="Keyword register" subtitle="The service summary reports a total; the current API does not expose individual keyword records." />
+            {statsError ? <ErrorState message={statsError} onRetry={() => setStatsReload((key) => key + 1)} /> : statsLoading ? <Loading label="Loading keyword summary" /> : <div className="keyword-ledger"><span className="ledger-stamp">⌕</span><div><p className="eyebrow">UNIQUE TERMS RECORDED</p><strong>{stats?.keyword_count ?? "—"}</strong><p>Keyword names are not available from the current read-only API, so this view shows the live count only.</p></div></div>}
+          </section>}
+
+          {activeSection === "lab" && <section className="lab-layout"><div className="panel lab-controls"><SectionHeading eyebrow="MOOD EXPLORER" title="Choose an atmosphere" subtitle="The current recommendation API accepts a mood from the catalog." />
+            {moodsError ? <ErrorState message={moodsError} onRetry={() => setMoodsReload((key) => key + 1)} /> : moodsLoading ? <Loading label="Loading moods for the lab" /> : moods.length ? <form onSubmit={(event) => { event.preventDefault(); setResultReload((key) => key + 1); }}><label className="field-label" htmlFor="lab-mood">Catalog mood</label><select id="lab-mood" value={selectedMoodId} onChange={(event) => setSelectedMoodId(event.target.value)}>{moods.map((mood) => <option key={mood.id} value={mood.id}>{mood.name}</option>)}</select><p className="field-hint">Genre and keyword controls are unavailable because the current recommendation endpoint does not accept those filters.</p><button className="button button--gold lab-submit" type="submit">Explore recommendations <span>→</span></button></form> : <EmptyState seal="◌" title="No moods to explore" />}
+          </div><div className="panel lab-results"><SectionHeading eyebrow="MATCHING SHELF" title={result?.mood || "Recommendations"} subtitle="Books associated with the selected mood in the catalog." />
+            {resultLoading ? <Loading label="Searching recommendations" /> : resultError ? <ErrorState message={resultError} onRetry={() => setResultReload((key) => key + 1)} /> : result?.books?.length ? <div className="lab-book-list">{result.books.map((book, index) => <article className="lab-book" key={`${book.title}-${index}`}><span className="lab-book-index">{String(index + 1).padStart(2, "0")}</span><div><strong>{book.title}</strong><small>{book.author || "Author not recorded"}</small>{book.description && <p>{book.description}</p>}<span className="reason-line"><i>✦</i> Linked to the mood “{result.mood}” in the catalog.</span></div></article>)}</div> : <EmptyState seal="⚿" title="No matching books found">There are no books associated with this mood in the current catalog.</EmptyState>}
+          </div></section>}
+
+          {activeSection === "analytics" && <><section className="stats-grid" aria-label="Archive analytics">{statsError ? <div className="span-all"><ErrorState message={statsError} onRetry={() => setStatsReload((key) => key + 1)} /></div> : statsLoading ? <><Loading /><Loading /><Loading /></> : <>
+            <MetricCard icon="⌕" label="Reader Requests" value={stats?.request_count} detail="All recorded entries" />
+            <MetricCard icon="✦" label="Successful Recommendations" value={stats?.recommended_request_count} detail="At least one recommended book" accent="green" />
+            <MetricCard icon="—" label="Requests without results" value={stats?.no_result_request_count} detail="No recommendation records" accent="burgundy" />
+          </>}</section>{!statsLoading && !statsError && <section className="panel analytics-panel"><SectionHeading eyebrow="OUTCOME REGISTER" title="Recommendation outcomes" subtitle="Counts are calculated from the live request and recommendation records." />
+            <div className="outcome-meter"><div className="meter-label"><span>With recommendations</span><strong>{stats?.recommended_request_count ?? "—"}</strong></div><div className="meter-track"><span style={{ width: `${stats?.request_count ? (stats.recommended_request_count / stats.request_count) * 100 : 0}%` }} /></div></div>
+            <div className="outcome-meter"><div className="meter-label"><span>Without results</span><strong>{stats?.no_result_request_count ?? "—"}</strong></div><div className="meter-track meter-track--burgundy"><span style={{ width: `${stats?.request_count ? (stats.no_result_request_count / stats.request_count) * 100 : 0}%` }} /></div></div>
+          </section>}</>}
+
+          {activeSection === "settings" && <section className="panel collection-panel"><SectionHeading eyebrow="THE ARCHIVIST'S DESK" title="Settings" subtitle="Connection status for the live service." />
+            <div className={`settings-status ${hasApiError ? "settings-status--error" : ""}`}><span className="connection-dot" /><div><strong>{apiStatus}</strong><p>{hasApiError ? "At least one service endpoint returned an error. Check the affected section and retry." : "Status is inferred from the live summary, request and mood endpoints."}</p></div><button className="button button--quiet" onClick={refreshArchive}>Check again</button></div>
+            <div className="collection-note"><span>ⓘ</span><p>Account preferences and catalog editing are not exposed by the current backend API.</p></div>
+          </section>}
+          <footer className="page-footer"><span>THE SECRET LIBRARY</span><i>✦</i><span>Archives of Stories &amp; Moods</span><span className="footer-right">LIVE DATA · BACKEND API</span></footer>
+        </div>
       </main>
+
+      {selectedRequest && <Modal title={`Request ${selectedRequest.id}`} onClose={() => setSelectedRequest(null)}><p className="eyebrow">READER JOURNAL · ENTRY №{selectedRequest.id}</p><h2>{selectedRequest.matched_mood || "Unmatched request"}</h2><p className="modal-date">{formatDate(selectedRequest.created_at)}</p><div className="detail-rule" /><dl className="detail-list"><div><dt>Reader</dt><dd>{selectedRequest.username ? `@${selectedRequest.username.replace(/^@/, "")}` : "Anonymous reader"}</dd></div><div><dt>Original request</dt><dd>“{selectedRequest.mood_text}”</dd></div><div><dt>Genre</dt><dd>{selectedRequest.genre_text || "Not recorded"}</dd></div><div><dt>Keyword</dt><dd>{selectedRequest.keyword_text || "Not recorded"}</dd></div></dl><h3 className="modal-subhead">Recommended books</h3>{selectedRequest.recommendations?.length ? <div className="modal-book-list">{selectedRequest.recommendations.map((book, index) => <p key={`${book.title}-${index}`}><strong>{book.title}</strong>{book.author && <span> — {book.author}</span>}</p>)}</div> : <p className="no-result">No books were found for this request.</p>}</Modal>}
+      {selectedBook && <Modal title={selectedBook.title} onClose={() => setSelectedBook(null)}><p className="eyebrow">CATALOG RECORD</p><h2>{selectedBook.title}</h2><p className="modal-date">{selectedBook.author || "Author not recorded"}</p>{selectedBook.cover_url && <img className="modal-cover" src={selectedBook.cover_url} alt={`Cover of ${selectedBook.title}`} />}<div className="detail-rule" /><p className="book-description">{selectedBook.description || "No description is available from the current API."}</p><div className="detail-tags">{selectedBook.moods.map((mood) => <span className="tag tag--mood" key={mood}>{mood}</span>)}</div><p className="field-hint">Genre and keyword metadata are not provided by the current catalog endpoint.</p></Modal>}
     </div>
   );
 }

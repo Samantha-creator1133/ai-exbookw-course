@@ -47,7 +47,14 @@ def load_env_file() -> None:
 @dp.message(CommandStart())
 async def start(message: Message) -> None:
     logging.info("Користувач викликав /start")
-    await message.answer("Привіт! Радий тебе бачити 👋")
+    await message.answer(
+        "Привіт! Радий тебе бачити 👋\n\n"
+        "Ось що я вмію:\n"
+        "/mood — підібрати книгу за настроєм\n"
+        "/about — дізнатися, як працює підбір\n"
+        "/help — отримати підказку\n"
+        "/age — дізнатися про вікові обмеження"
+    )
 
 
 @dp.message(Command("help"))
