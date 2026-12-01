@@ -6,12 +6,18 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Query
+from openai import APITimeoutError, OpenAIError
 from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import initialize_search_schema
+from app.ai_analysis import (
+    OpenAIConfigurationError,
+    ReadingTrendAnalysisResponse,
+    analyze_reading_trends,
+)
 
 
 def _get_database_url() -> str | None:
@@ -97,6 +103,37 @@ class DashboardStats(BaseModel):
     keyword_count: int
     recommended_request_count: int
     no_result_request_count: int
+
+
+@app.post("/api/ai/analyze-reading-trends", response_model=ReadingTrendAnalysisResponse)
+def post_analyze_reading_trends() -> ReadingTrendAnalysisResponse:
+    """Analyze database-derived reading patterns with the configured OpenAI model."""
+    engine: Engine = app.state.database_engine
+    configured_key = os.getenv("OPENAI_API_KEY", "").strip()
+    api_key = configured_key if configured_key and not configured_key.lower().startswith("your_") else None
+    model = os.getenv("OPENAI_MODEL", "gpt-6-luna").strip() or "gpt-6-luna"
+    try:
+        return analyze_reading_trends(engine, api_key, model)
+    except OpenAIConfigurationError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="OPENAI_API_KEY is not configured; reading trends could not be analyzed.",
+        ) from error
+    except SQLAlchemyError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not collect reading-trend data from the database.",
+        ) from error
+    except APITimeoutError as error:
+        raise HTTPException(
+            status_code=504,
+            detail="The LLM analysis request timed out.",
+        ) from error
+    except (OpenAIError, ValueError) as error:
+        raise HTTPException(
+            status_code=502,
+            detail="The LLM could not return a valid reading-trend analysis.",
+        ) from error
 
 
 @app.get("/api/users-mood", response_model=list[MoodOption])
