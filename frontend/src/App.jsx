@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { id: "keywords", label: "Keywords", icon: "⌕" },
   { id: "lab", label: "Recommendation Lab", icon: "⚗" },
   { id: "analytics", label: "Analytics", icon: "⌁" },
+  { id: "ai-insights", label: "AI Insights", icon: "✧" },
   { id: "settings", label: "Settings", icon: "⚙" },
 ];
 
@@ -19,12 +20,24 @@ const PAGE_COPY = {
   keywords: ["INDEX OF TERMS", "Keywords", "A measured view of the words recorded by the service."],
   lab: ["THE READING ROOM", "Recommendation Lab", "Explore the books connected to a selected mood in the catalog."],
   analytics: ["ARCHIVE LEDGER", "Analytics", "A live summary of requests, catalog size and recommendation outcomes."],
+  "ai-insights": ["AI INSIGHTS", "Reading preferences", "A careful analysis of the moods, genres and stories readers seek."],
   settings: ["THE DESK", "Settings", "Administrative preferences for The Secret Library."],
 };
 
 async function readJson(response) {
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.detail || `Server error (${response.status})`);
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    const error = new Error("INVALID_RESPONSE_JSON");
+    error.status = response.status;
+    throw error;
+  }
+  if (!response.ok) {
+    const error = new Error(typeof data?.detail === "string" ? data.detail : "BACKEND_ERROR");
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -38,11 +51,11 @@ function Loading({ label = "Opening the archive" }) {
   );
 }
 
-function ErrorState({ message, onRetry }) {
+function ErrorState({ message, onRetry, title = "The archive could not be reached" }) {
   return (
     <div className="notice notice--error" role="alert">
       <span className="notice-mark">!</span>
-      <div><strong>The archive could not be reached</strong><p>{message}</p></div>
+      <div><strong>{title}</strong><p>{message}</p></div>
       {onRetry && <button className="button button--quiet" onClick={onRetry}>Try again</button>}
     </div>
   );
@@ -124,6 +137,17 @@ function RequestTable({ rows, onOpen }) {
   );
 }
 
+function InsightList({ title, icon, items = [], lead, notes = [], className = "" }) {
+  return (
+    <article className={`insight-card ${className}`}>
+      <h3><span aria-hidden="true">{icon}</span>{title}</h3>
+      {lead && <p className="insight-lead">{lead}</p>}
+      {items.length ? <ul>{items.map((item, index) => <li key={`${title}-${index}`}>{item}</li>)}</ul> : !lead && !notes.length && <p className="insight-empty">No findings in the available records.</p>}
+      {notes.map((note) => <div className="insight-note" key={note.title}><strong>{note.title}</strong>{note.items.length ? <ul>{note.items.map((item, index) => <li key={`${note.title}-${index}`}>{item}</li>)}</ul> : <p className="insight-empty">No items to report.</p>}</div>)}
+    </article>
+  );
+}
+
 export default function App() {
   const [activeSection, setActiveSection] = useState("overview");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -154,6 +178,7 @@ export default function App() {
   const [dateOrder, setDateOrder] = useState("newest");
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [selectedBook, setSelectedBook] = useState(null);
+  const [insightsState, setInsightsState] = useState({ status: "idle", data: null, error: "" });
 
   useEffect(() => {
     const syncSectionFromHash = () => {
@@ -271,6 +296,58 @@ export default function App() {
     setCatalogReload((key) => key + 1);
   }
 
+  async function analyzeReadingTrends() {
+    setInsightsState({ status: "loading", data: null, error: "" });
+    try {
+      const data = await fetch("/api/ai/analyze-reading-trends", { method: "POST" }).then(readJson);
+      if (data.status === "insufficient_data") {
+        const requestCount = data.metrics?.request_count;
+        setInsightsState({
+          status: "empty",
+          data,
+          error: "",
+          emptyTitle: requestCount === 0 ? "У базі ще немає читацьких запитів" : "Недостатньо даних для надійного аналізу",
+          emptyMessage: requestCount === 0
+            ? "Коли з’являться користувацькі запити, запустіть аналіз знову."
+            : "Запити є, але наявних даних поки недостатньо для змістовних висновків. Спробуйте пізніше.",
+        });
+        return;
+      }
+      const analysis = data.analysis;
+      const listFields = ["popular_moods", "popular_genres", "top_keywords", "reader_insights", "recommendation_issues", "advice", "facts", "hypotheses", "caveats"];
+      const metricFields = ["request_count", "book_count", "recommended_request_count", "no_result_request_count"];
+      const validMetrics = data.metrics && metricFields.every((key) => Number.isInteger(data.metrics[key]) && data.metrics[key] >= 0);
+      const validAnalysis = analysis && typeof analysis.summary === "string" &&
+        listFields.every((key) => Array.isArray(analysis[key]) && analysis[key].every((item) => typeof item === "string"));
+      if (data.status !== "completed" || !validMetrics || !validAnalysis) {
+        const error = new Error("INVALID_ANALYSIS_JSON");
+        error.status = 502;
+        throw error;
+      }
+      setInsightsState({ status: "success", data, error: "" });
+    } catch (error) {
+      const message = typeof error?.message === "string" ? error.message : "";
+      const status = error?.status;
+      const messageIs = (part) => message.toLocaleLowerCase().includes(part.toLocaleLowerCase());
+      const errorDetails = messageIs("OPENAI_API_KEY")
+        ? { errorTitle: "AI-аналіз не налаштовано", error: "Сервіс AI-аналізу ще не налаштований. Зверніться до адміністратора, щоб увімкнути його." }
+        : status === 504 || messageIs("timed out")
+          ? { errorTitle: "Аналіз триває довше, ніж очікувалося", error: "Не вдалося отримати відповідь вчасно. Спробуйте запустити аналіз ще раз." }
+          : status === 503 && messageIs("database")
+            ? { errorTitle: "Не вдалося відкрити архів", error: "Не вдалося завантажити читацькі дані. Спробуйте пізніше." }
+            : status === 503
+              ? { errorTitle: "AI-сервіс тимчасово недоступний", error: "Не вдалося з’єднатися із сервісом аналізу. Спробуйте пізніше." }
+              : messageIs("invalid") || messageIs("JSON") || messageIs("structured")
+                ? { errorTitle: "Не вдалося сформувати результат аналізу", error: "Сервіс повернув результат у неочікуваному форматі. Спробуйте ще раз." }
+                : status === 502
+                  ? { errorTitle: "Не вдалося завершити запит до AI", error: "Сервіс аналізу не зміг обробити запит. Спробуйте ще раз трохи пізніше." }
+                  : status === 503 || status === undefined
+                    ? { errorTitle: "Backend тимчасово недоступний", error: "Не вдалося зв’язатися з архівом. Перевірте з’єднання та спробуйте ще раз." }
+                    : { errorTitle: "Не вдалося виконати аналіз", error: "Виникла помилка під час аналізу. Спробуйте ще раз." };
+      setInsightsState({ status: "error", data: null, ...errorDetails });
+    }
+  }
+
   const nav = (
     <>
       <div className="brand-lockup"><span className="brand-seal" aria-hidden="true">⚿</span><span><strong>THE SECRET<br />LIBRARY</strong><small>Archives of Stories &amp; Moods</small></span></div>
@@ -354,6 +431,36 @@ export default function App() {
             <div className="outcome-meter"><div className="meter-label"><span>With recommendations</span><strong>{stats?.recommended_request_count ?? "—"}</strong></div><div className="meter-track"><span style={{ width: `${stats?.request_count ? (stats.recommended_request_count / stats.request_count) * 100 : 0}%` }} /></div></div>
             <div className="outcome-meter"><div className="meter-label"><span>Without results</span><strong>{stats?.no_result_request_count ?? "—"}</strong></div><div className="meter-track meter-track--burgundy"><span style={{ width: `${stats?.request_count ? (stats.no_result_request_count / stats.request_count) * 100 : 0}%` }} /></div></div>
           </section>}</>}
+
+          {activeSection === "ai-insights" && <section className="panel ai-insights-panel">
+            <div className="ai-lab-notation"><span className="ai-lab-seal">✧</span><span>ANALYSIS CHAMBER</span><i /><span>LIVE ARCHIVE RECORDS</span></div>
+            <SectionHeading eyebrow="AI INSIGHTS · THE READER'S ARCHIVE" title="Reading preferences" subtitle="Discover the patterns in readers’ requests, moods and book recommendations." action={<button className="button button--gold ai-run-button" onClick={analyzeReadingTrends} disabled={insightsState.status === "loading"}><span aria-hidden="true">✧</span> {insightsState.status === "loading" ? "Analyzing…" : "Проаналізувати читацькі вподобання"}</button>} />
+            {insightsState.status === "idle" && <div className="ai-empty-state"><span className="ai-orbit" aria-hidden="true"><i>⚿</i></span><h3>Listen to the stories in the archive</h3><p>Run an analysis of real reader requests, catalog moods and recommendation outcomes. Begin with the button above when you are ready.</p></div>}
+            {insightsState.status === "loading" && <div className="ai-loading-state" role="status" aria-live="polite"><span className="ai-spinner" aria-hidden="true">✧</span><p>Досліджуємо читацькі вподобання та книжкові історії...</p><small>The archive is gathering its records</small></div>}
+            {insightsState.status === "error" && <ErrorState title={insightsState.errorTitle} message={insightsState.error} onRetry={analyzeReadingTrends} />}
+            {insightsState.status === "empty" && <EmptyState seal="✧" title={insightsState.emptyTitle}>{insightsState.emptyMessage}</EmptyState>}
+            {insightsState.status === "success" && <div className="ai-results">
+              <div className="ai-metrics-strip" aria-label="Analysis data coverage">
+                <div><span>Reader requests</span><strong>{insightsState.data.metrics.request_count}</strong></div>
+                <div><span>Books in archive</span><strong>{insightsState.data.metrics.book_count}</strong></div>
+                <div><span>With recommendations</span><strong>{insightsState.data.metrics.recommended_request_count}</strong></div>
+                <div><span>Without results</span><strong>{insightsState.data.metrics.no_result_request_count}</strong></div>
+              </div>
+              <div className="ai-result-grid">
+                <InsightList title="Library Overview" icon="⌂" lead={insightsState.data.analysis.summary} className="insight-card--overview" notes={[
+                  { title: "Verified facts", items: insightsState.data.analysis.facts || [] },
+                  { title: "Hypotheses", items: insightsState.data.analysis.hypotheses || [] },
+                ]} />
+                <InsightList title="Popular Moods" icon="◌" items={insightsState.data.analysis.popular_moods} />
+                <InsightList title="Genre Trends" icon="▤" items={insightsState.data.analysis.popular_genres} />
+                <InsightList title="Keyword Discovery" icon="⌕" items={insightsState.data.analysis.top_keywords} />
+                <InsightList title="Reader Insights" icon="✧" items={insightsState.data.analysis.reader_insights} />
+                <InsightList title="Recommendation Issues" icon="⚿" items={insightsState.data.analysis.recommendation_issues} />
+                <InsightList title="AI Suggestions" icon="✦" items={insightsState.data.analysis.advice} />
+              </div>
+              <div className="ai-coverage-note"><span>✧</span><p>Analysis covers {insightsState.data.metrics.request_count} recorded requests and {insightsState.data.metrics.book_count} books. Ratings are not available in the current archive data.{insightsState.data.analysis.caveats?.length ? ` ${insightsState.data.analysis.caveats.join(" ")}` : ""}</p></div>
+            </div>}
+          </section>}
 
           {activeSection === "settings" && <section className="panel collection-panel"><SectionHeading eyebrow="THE ARCHIVIST'S DESK" title="Settings" subtitle="Connection status for the live service." />
             <div className={`settings-status ${hasApiError ? "settings-status--error" : ""}`}><span className="connection-dot" /><div><strong>{apiStatus}</strong><p>{hasApiError ? "At least one service endpoint returned an error. Check the affected section and retry." : "Status is inferred from the live summary, request and mood endpoints."}</p></div><button className="button button--quiet" onClick={refreshArchive}>Check again</button></div>
