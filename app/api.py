@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import FastAPI, HTTPException, Query
-from openai import APITimeoutError, OpenAIError
+from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAIError
 from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
@@ -129,10 +129,20 @@ def post_analyze_reading_trends() -> ReadingTrendAnalysisResponse:
             status_code=504,
             detail="The LLM analysis request timed out.",
         ) from error
-    except (OpenAIError, ValueError) as error:
+    except (APIConnectionError, InternalServerError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="The OpenAI API is temporarily unavailable.",
+        ) from error
+    except OpenAIError as error:
         raise HTTPException(
             status_code=502,
-            detail="The LLM could not return a valid reading-trend analysis.",
+            detail="The LLM request could not be completed.",
+        ) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=502,
+            detail="The LLM returned invalid structured JSON.",
         ) from error
 
 
