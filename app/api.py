@@ -1,23 +1,110 @@
 """HTTP API endpoints for the book recommendation bot."""
 
+import hashlib
+import ipaddress
+import logging
+import math
 import os
+import threading
+import time
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI, HTTPException, Query
-from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAIError
-from pydantic import BaseModel
+from fastapi import FastAPI, HTTPException, Query, Request
+from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAIError, RateLimitError
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import initialize_search_schema
+from app.ai_chat import ChatConfigurationError, ChatToolExecutionError, chat_with_library
 from app.ai_analysis import (
     OpenAIConfigurationError,
     ReadingTrendAnalysisResponse,
     analyze_reading_trends,
 )
+
+logging.basicConfig(level=logging.INFO)
+
+AI_CHAT_RATE_LIMIT = 12
+AI_CHAT_RATE_WINDOW_SECONDS = 60
+AI_CHAT_RATE_CLIENT_CAPACITY = 10_000
+_ai_chat_requests: OrderedDict[str, deque[float]] = OrderedDict()
+_ai_chat_rate_lock = threading.Lock()
+_ai_chat_active_threads: set[str] = set()
+_ai_chat_thread_lock = threading.Lock()
+
+
+def _client_rate_limit_key(request: Request) -> str:
+    # Nginx overwrites X-Real-IP from its socket peer address before forwarding.
+    forwarded_ip = request.headers.get("x-real-ip", "").strip()
+    try:
+        if forwarded_ip:
+            return ipaddress.ip_address(forwarded_ip).compressed
+    except ValueError:
+        pass
+
+    if request.client and request.client.host:
+        try:
+            return ipaddress.ip_address(request.client.host).compressed
+        except ValueError:
+            pass
+    return "unknown"
+
+
+def _enforce_ai_chat_rate_limit(request: Request) -> None:
+    client_key = _client_rate_limit_key(request)
+    now = time.monotonic()
+    with _ai_chat_rate_lock:
+        requests = _ai_chat_requests.get(client_key)
+        if requests is None:
+            if len(_ai_chat_requests) >= AI_CHAT_RATE_CLIENT_CAPACITY:
+                _ai_chat_requests.popitem(last=False)
+            requests = deque()
+            _ai_chat_requests[client_key] = requests
+        else:
+            _ai_chat_requests.move_to_end(client_key)
+
+        cutoff = now - AI_CHAT_RATE_WINDOW_SECONDS
+        while requests and requests[0] <= cutoff:
+            requests.popleft()
+
+        if len(requests) >= AI_CHAT_RATE_LIMIT:
+            retry_after = max(
+                1,
+                math.ceil(AI_CHAT_RATE_WINDOW_SECONDS - (now - requests[0])),
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="Забагато повідомлень до AI Librarian. Зачекайте хвилину й спробуйте знову.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        requests.append(now)
+
+
+def _claim_ai_chat_thread(request: Request, thread_id: str | None) -> str | None:
+    if not thread_id:
+        return None
+    key_source = f"{_client_rate_limit_key(request)}:{thread_id}"
+    lock_key = hashlib.sha256(key_source.encode("utf-8", errors="replace")).hexdigest()
+    with _ai_chat_thread_lock:
+        if lock_key in _ai_chat_active_threads:
+            raise HTTPException(
+                status_code=409,
+                detail="У цьому діалозі вже обробляється повідомлення. Дочекайтеся відповіді.",
+            )
+        _ai_chat_active_threads.add(lock_key)
+    return lock_key
+
+
+def _release_ai_chat_thread(lock_key: str | None) -> None:
+    if lock_key:
+        with _ai_chat_thread_lock:
+            _ai_chat_active_threads.discard(lock_key)
 
 
 def _get_database_url() -> str | None:
@@ -63,6 +150,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(lifespan=lifespan)
 
 
+class AIChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    thread_id: str | None = Field(default=None, max_length=255)
+
+    @field_validator("message")
+    @classmethod
+    def validate_message(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("Повідомлення не може бути порожнім.")
+        return value
+
+
+class AIChatResponse(BaseModel):
+    message: str
+    thread_id: str
+
+
 class MoodOption(BaseModel):
     id: int
     name: str
@@ -103,6 +208,68 @@ class DashboardStats(BaseModel):
     keyword_count: int
     recommended_request_count: int
     no_result_request_count: int
+
+
+@app.post("/api/ai/chat", response_model=AIChatResponse)
+def post_ai_chat(request: AIChatRequest, http_request: Request) -> AIChatResponse:
+    """Chat about books using read-only backend catalog tools."""
+    _enforce_ai_chat_rate_limit(http_request)
+    thread_lock_key = _claim_ai_chat_thread(http_request, request.thread_id)
+    try:
+        engine: Engine = app.state.database_engine
+        configured_key = os.getenv("OPENAI_API_KEY", "").strip()
+        api_key = configured_key if configured_key and not configured_key.lower().startswith("your_") else None
+        model = os.getenv("OPENAI_MODEL", "gpt-6-luna").strip() or "gpt-6-luna"
+        response = chat_with_library(
+            engine=engine,
+            api_key=api_key,
+            model=model,
+            message=request.message,
+            thread_id=request.thread_id,
+        )
+        return AIChatResponse(**response)
+    except ChatConfigurationError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="AI-чат недоступний: OPENAI_API_KEY не налаштовано.",
+        ) from error
+    except ChatToolExecutionError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Не вдалося прочитати дані книжкового каталогу.",
+        ) from error
+    except SQLAlchemyError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Не вдалося прочитати дані книжкового каталогу.",
+        ) from error
+    except APITimeoutError as error:
+        raise HTTPException(
+            status_code=504,
+            detail="AI-помічник не відповів вчасно.",
+        ) from error
+    except (APIConnectionError, InternalServerError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Сервіс AI-помічника тимчасово недоступний.",
+        ) from error
+    except RateLimitError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="AI-сервіс тимчасово не може обробити запит. Перевірте ліміти або платіжні налаштування OpenAI API.",
+        ) from error
+    except OpenAIError as error:
+        raise HTTPException(
+            status_code=502,
+            detail="Не вдалося отримати відповідь від AI-помічника.",
+        ) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=502,
+            detail="AI-помічник повернув некоректну відповідь.",
+        ) from error
+    finally:
+        _release_ai_chat_thread(thread_lock_key)
 
 
 @app.post("/api/ai/analyze-reading-trends", response_model=ReadingTrendAnalysisResponse)
