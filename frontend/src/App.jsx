@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const NAV_ITEMS = [
   { id: "overview", label: "Library Overview", icon: "⌂" },
@@ -9,6 +9,7 @@ const NAV_ITEMS = [
   { id: "lab", label: "Recommendation Lab", icon: "⚗" },
   { id: "analytics", label: "Analytics", icon: "⌁" },
   { id: "ai-insights", label: "AI Insights", icon: "✧" },
+  { id: "ai-librarian", label: "AI Librarian", icon: "⚿" },
   { id: "settings", label: "Settings", icon: "⚙" },
 ];
 
@@ -21,8 +22,27 @@ const PAGE_COPY = {
   lab: ["THE READING ROOM", "Recommendation Lab", "Explore the books connected to a selected mood in the catalog."],
   analytics: ["ARCHIVE LEDGER", "Analytics", "A live summary of requests, catalog size and recommendation outcomes."],
   "ai-insights": ["AI INSIGHTS", "Reading preferences", "A careful analysis of the moods, genres and stories readers seek."],
+  "ai-librarian": ["THE READING ROOM", "AI Librarian", "Ask for a story, explore the catalog and continue your conversation."],
   settings: ["THE DESK", "Settings", "Administrative preferences for The Secret Library."],
 };
+
+const CHAT_STORAGE_KEY = "secret-library-ai-chat";
+
+function readStoredChat() {
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(CHAT_STORAGE_KEY) || "null");
+    if (!saved || !Array.isArray(saved.messages)) return { threadId: null, messages: [] };
+    const messages = saved.messages.filter((item) =>
+      (item?.role === "user" || item?.role === "assistant") && typeof item.content === "string"
+    ).slice(-60);
+    return {
+      threadId: typeof saved.threadId === "string" && saved.threadId.length <= 255 ? saved.threadId : null,
+      messages,
+    };
+  } catch {
+    return { threadId: null, messages: [] };
+  }
+}
 
 async function readJson(response) {
   let data;
@@ -69,6 +89,40 @@ function EmptyState({ seal = "✧", title, children }) {
       {children && <p>{children}</p>}
     </div>
   );
+}
+
+function renderChatInline(text) {
+  const parts = text.split(/(\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*]+\*\*)/g);
+  return parts.map((part, index) => {
+    const link = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+    if (link) return <a key={`link-${index}`} href={link[2]} target="_blank" rel="noopener noreferrer">{link[1]}</a>;
+    if (part.startsWith("**") && part.endsWith("**")) return <strong key={`bold-${index}`}>{part.slice(2, -2)}</strong>;
+    return part;
+  });
+}
+
+function ChatAnswer({ content }) {
+  const lines = content.replace(/\\([*_-])/g, "$1").split("\n");
+  const blocks = [];
+  for (let index = 0; index < lines.length;) {
+    if (!lines[index].trim()) { index += 1; continue; }
+    if (/^\s*[-*]\s+/.test(lines[index])) {
+      const items = [];
+      while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) {
+        items.push(lines[index].replace(/^\s*[-*]\s+/, ""));
+        index += 1;
+      }
+      blocks.push(<ul key={`list-${index}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderChatInline(item)}</li>)}</ul>);
+      continue;
+    }
+    const paragraph = [];
+    while (index < lines.length && lines[index].trim() && !/^\s*[-*]\s+/.test(lines[index])) {
+      paragraph.push(lines[index].trim());
+      index += 1;
+    }
+    blocks.push(<p key={`paragraph-${index}`}>{renderChatInline(paragraph.join(" "))}</p>);
+  }
+  return <div className="chat-answer">{blocks}</div>;
 }
 
 function formatDate(value) {
@@ -179,6 +233,24 @@ export default function App() {
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [selectedBook, setSelectedBook] = useState(null);
   const [insightsState, setInsightsState] = useState({ status: "idle", data: null, error: "" });
+  const [chatSession, setChatSession] = useState(readStoredChat);
+  const [chatDraft, setChatDraft] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatError, setChatError] = useState("");
+  const chatHistoryRef = useRef(null);
+  const chatRequestInFlight = useRef(false);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(chatSession));
+    } catch {
+      // The current chat remains usable if browser storage is unavailable.
+    }
+  }, [chatSession]);
+
+  useEffect(() => {
+    chatHistoryRef.current?.scrollTo({ top: chatHistoryRef.current.scrollHeight, behavior: "smooth" });
+  }, [chatSession.messages, chatBusy]);
 
   useEffect(() => {
     const syncSectionFromHash = () => {
@@ -348,6 +420,66 @@ export default function App() {
     }
   }
 
+  async function sendChatTurn(value, addUserMessage = true) {
+    const message = value.trim();
+    if (!message) {
+      setChatError("Введіть повідомлення перед надсиланням.");
+      return;
+    }
+    if (message.length > 4000) {
+      setChatError("Повідомлення не може перевищувати 4000 символів.");
+      return;
+    }
+    if (chatRequestInFlight.current || chatBusy) return;
+    chatRequestInFlight.current = true;
+    if (addUserMessage) {
+      setChatSession((current) => ({
+        ...current,
+        messages: [...current.messages, { role: "user", content: message }].slice(-60),
+      }));
+    }
+    setChatDraft("");
+    setChatError("");
+    setChatBusy(true);
+    try {
+      const data = await fetch("/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, thread_id: chatSession.threadId }),
+      }).then(readJson);
+      if (typeof data?.message !== "string" || !data.message.trim() || typeof data?.thread_id !== "string") {
+        throw new Error("INVALID_CHAT_RESPONSE");
+      }
+      setChatSession((current) => ({
+        threadId: data.thread_id,
+        messages: [...current.messages, { role: "assistant", content: data.message.trim() }].slice(-60),
+      }));
+    } catch (error) {
+      const messageText = error?.status === 429
+        ? "Забагато повідомлень за короткий час. Зачекайте й спробуйте знову."
+        : error?.status === 409
+          ? "У цьому діалозі вже готується відповідь. Дочекайтеся її перед наступним повідомленням."
+        : error?.message === "INVALID_RESPONSE_JSON" || error?.message === "INVALID_CHAT_RESPONSE"
+          ? "Сервіс повернув відповідь у неочікуваному форматі. Спробуйте ще раз."
+          : error?.message || "Не вдалося зв’язатися з AI Librarian. Перевірте з’єднання й повторіть спробу.";
+      setChatError(messageText);
+    } finally {
+      chatRequestInFlight.current = false;
+      setChatBusy(false);
+    }
+  }
+
+  function startNewChat() {
+    setChatSession({ threadId: null, messages: [] });
+    setChatDraft("");
+    setChatError("");
+  }
+
+  function retryLastChatTurn() {
+    const lastUserMessage = [...chatSession.messages].reverse().find((item) => item.role === "user");
+    if (lastUserMessage) sendChatTurn(lastUserMessage.content, false);
+  }
+
   const nav = (
     <>
       <div className="brand-lockup"><span className="brand-seal" aria-hidden="true">⚿</span><span><strong>THE SECRET<br />LIBRARY</strong><small>Archives of Stories &amp; Moods</small></span></div>
@@ -460,6 +592,25 @@ export default function App() {
               </div>
               <div className="ai-coverage-note"><span>✧</span><p>Analysis covers {insightsState.data.metrics.request_count} recorded requests and {insightsState.data.metrics.book_count} books. Ratings are not available in the current archive data.{insightsState.data.analysis.caveats?.length ? ` ${insightsState.data.analysis.caveats.join(" ")}` : ""}</p></div>
             </div>}
+          </section>}
+
+          {activeSection === "ai-librarian" && <section className="panel ai-chat-panel">
+            <div className="ai-chat-notation"><span className="ai-chat-seal" aria-hidden="true">⚿</span><span>THE READING ROOM</span><i /><span>CATALOG ASSISTANT</span></div>
+            <SectionHeading eyebrow="AI LIBRARIAN · PRIVATE READING ROOM" title="Find your next story" subtitle="Ask about books, moods or genres. The librarian searches the live catalog." action={chatSession.messages.length > 0 && <button className="button button--quiet" type="button" onClick={startNewChat} disabled={chatBusy}>＋ New conversation</button>} />
+            <div className="ai-chat-history" ref={chatHistoryRef} aria-label="Conversation history" aria-live="polite">
+              {!chatSession.messages.length && !chatBusy && <div className="ai-chat-welcome"><span className="ai-chat-welcome-seal" aria-hidden="true">✦</span><h3>What kind of story are you looking for?</h3><p>Try a mood, a genre, a theme or a book detail. I’ll search the library catalogue and tell you what I find.</p><div className="ai-chat-prompts"><span>“A mysterious story with an old house”</span><span>“Show me books about self-discovery”</span></div></div>}
+              {chatSession.messages.map((item, index) => <article className={`chat-message chat-message--${item.role}`} key={`${item.role}-${index}`}>
+                <span className="chat-message-label">{item.role === "user" ? "YOU" : "AI LIBRARIAN"}</span>
+                {item.role === "assistant" ? <ChatAnswer content={item.content} /> : <p>{item.content}</p>}
+              </article>)}
+              {chatBusy && <article className="chat-message chat-message--assistant chat-message--pending" role="status"><span className="chat-message-label">AI LIBRARIAN</span><p><span className="chat-typing-mark" aria-hidden="true">✧</span> Checking the shelves…</p></article>}
+            </div>
+            {chatError && <div className="chat-error" role="alert"><span>!</span><p>{chatError}</p><button className="button button--quiet" type="button" onClick={retryLastChatTurn} disabled={chatBusy}>Try again</button></div>}
+            <form className="ai-chat-composer" onSubmit={(event) => { event.preventDefault(); sendChatTurn(chatDraft); }}>
+              <label className="sr-only" htmlFor="ai-chat-message">Your message to AI Librarian</label>
+              <textarea id="ai-chat-message" value={chatDraft} maxLength={4000} rows={3} placeholder="Write to the librarian…" onChange={(event) => setChatDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendChatTurn(chatDraft); } }} disabled={chatBusy} />
+              <div className="ai-chat-composer-footer"><span>Catalog answers come from the live archive.</span><span>{chatDraft.length}/4000</span><button className="button button--gold" type="submit" disabled={chatBusy || !chatDraft.trim()}><span aria-hidden="true">↗</span> Send</button></div>
+            </form>
           </section>}
 
           {activeSection === "settings" && <section className="panel collection-panel"><SectionHeading eyebrow="THE ARCHIVIST'S DESK" title="Settings" subtitle="Connection status for the live service." />
