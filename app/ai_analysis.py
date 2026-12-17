@@ -279,6 +279,7 @@ def analyze_reading_trends(
     engine: Engine,
     api_key: str | None,
     model: str = "gpt-6-luna",
+    language: str = "en",
 ) -> ReadingTrendAnalysisResponse:
     metrics, dataset = _collect_reading_data(engine)
     coverage = ReadingTrendCoverage(
@@ -303,7 +304,7 @@ def analyze_reading_trends(
     if not api_key:
         raise OpenAIConfigurationError("OPENAI_API_KEY is not configured.")
 
-    prompt_messages = build_reading_insights_prompt(dataset)
+    prompt_messages = build_reading_insights_prompt(dataset, language=language)
     token_count, tokenizer_encoding, tokenizer_matches_model = count_prompt_tokens(
         prompt_messages, model
     )
