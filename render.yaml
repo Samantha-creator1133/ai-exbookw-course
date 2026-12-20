@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: secret-library-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile.render
+    dockerContext: .
+    dockerCommand: python -m app.render_api
+    healthCheckPath: /ready
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: DATABASE_URL
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-6-luna
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_SESSION_SECRET
+        generateValue: true
+
+  - type: worker
+    name: secret-library-bot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.main
+    envVars:
+      - key: DATABASE_URL
+        fromService:
+          name: secret-library-api
+          type: web
+          envVarKey: DATABASE_URL
+      - key: BOT_TOKEN
+        sync: false

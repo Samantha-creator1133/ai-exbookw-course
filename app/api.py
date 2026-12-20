@@ -6,19 +6,24 @@ import binascii
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import math
 import os
+import re
 import secrets
 import threading
 import time
+from urllib.parse import urlencode
+from urllib.request import urlopen
 from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAIError, RateLimitError
+from fastapi.staticfiles import StaticFiles
+from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAI, OpenAIError, RateLimitError
 from pydantic import BaseModel, Field, UUID4, field_validator
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
@@ -42,7 +47,7 @@ from app.ai_analysis import (
 
 logging.basicConfig(level=logging.INFO)
 
-ADMIN_PASSWORD = "0000"
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
 ADMIN_SESSION_COOKIE = "secret_library_admin"
 ADMIN_SESSION_SECONDS = 12 * 60 * 60
 ADMIN_SESSION_SECRET = hashlib.sha256(
@@ -59,8 +64,21 @@ READER_ACCESS_PATHS = {
     "/api/books/search",
     "/api/book-quotes",
 }
+MOOD_RECOMMENDATION_FALLBACKS = {
+    "Astonished": "Wonder-filled", "Bold": "Courageous", "Cathartic": "Uplifting",
+    "Ecstatic": "Joyful", "Fascinated": "Curious", "Fierce": "Courageous",
+    "Gritty": "Dark", "Haunting": "Eerie", "Irreverent": "Playful",
+    "Meditative": "Contemplative", "Mournful": "Somber", "Radiant": "Hopeful",
+    "Restless": "Tense", "Rousing": "Thrilling", "Spine-chilling": "Scary",
+    "Tranquil": "Calm", "Uncanny": "Mysterious", "Victorious": "Uplifting",
+    "Yearning": "Longing", "Zestful": "Joyful", "Challenging": "Thought-provoking",
+    "Dazzling": "Uplifting", "Dreamlike": "Magical", "Empowering": "Uplifting",
+    "Inspiring": "Hopeful", "Longing": "Wistful", "Serene": "Calm",
+    "Soulful": "Contemplative", "Tender": "Romantic", "Wonder-filled": "Magical",
+}
 
 AI_CHAT_RATE_LIMIT = 12
+_book_description_cache: dict[tuple[int, str], str | None] = {}
 AI_CHAT_RATE_WINDOW_SECONDS = 60
 AI_CHAT_RATE_CLIENT_CAPACITY = 10_000
 _ai_chat_requests: OrderedDict[str, deque[float]] = OrderedDict()
@@ -159,23 +177,26 @@ def _get_database_url() -> str | None:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     database_url = _get_database_url()
     if not database_url:
-        raise RuntimeError("Set DATABASE_URL in the .env file.")
+        raise RuntimeError("Set DATABASE_URL in the environment or project .env file.")
 
-    url = make_url(database_url)
-    if url.drivername in {"postgres", "postgresql"}:
-        url = url.set(drivername="postgresql+psycopg")
-
-    engine = create_engine(
-        url,
-        pool_pre_ping=True,
-        connect_args={"connect_timeout": 10},
-    )
-    app.state.database_engine = engine
+    engine: Engine | None = None
     expiration_task: asyncio.Task[None] | None = None
     try:
+        url = make_url(database_url)
+        if url.drivername in {"postgres", "postgresql"}:
+            url = url.set(drivername="postgresql+psycopg")
+
+        engine = create_engine(
+            url,
+            pool_pre_ping=True,
+            connect_args={"connect_timeout": 10},
+        )
+        app.state.database_engine = engine
         initialize_search_schema(engine)
         expiration_task = asyncio.create_task(_expire_pending_actions_periodically(engine))
         yield
+    except SQLAlchemyError:
+        raise RuntimeError("Database configuration or connection is unavailable.") from None
     finally:
         if expiration_task is not None:
             expiration_task.cancel()
@@ -183,7 +204,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await expiration_task
             except asyncio.CancelledError:
                 pass
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
 
 
 async def _expire_pending_actions_periodically(engine: Engine) -> None:
@@ -200,6 +222,24 @@ async def _expire_pending_actions_periodically(engine: Engine) -> None:
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/health", include_in_schema=False)
+def health_check() -> dict[str, str]:
+    """Report that the API process is responding without exposing server details."""
+    return {"status": "ok", "service": "The Secret Library"}
+
+
+@app.get("/ready", include_in_schema=False)
+def readiness_check() -> dict[str, str]:
+    """Check that the API can also reach its Neon database."""
+    engine: Engine = app.state.database_engine
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Database connection is unavailable.") from error
+    return {"status": "ok", "service": "The Secret Library"}
 
 
 def _make_admin_session() -> tuple[str, int]:
@@ -233,8 +273,10 @@ def _has_valid_admin_session(request: Request) -> bool:
 async def require_admin_session(request: Request, call_next):
     if (
         request.url.path.startswith("/api/")
+        and request.url.path != "/api/health"
         and request.url.path not in AUTH_EXEMPT_PATHS
         and request.url.path not in READER_ACCESS_PATHS
+        and not (request.method == "GET" and re.fullmatch(r"/api/books/\d+/description", request.url.path))
         and not _has_valid_admin_session(request)
     ):
         return JSONResponse(status_code=401, content={"detail": "Authentication required."})
@@ -247,7 +289,7 @@ class AdminLoginRequest(BaseModel):
 
 @app.post("/api/auth/login")
 def admin_login(request: AdminLoginRequest, http_request: Request, response: Response) -> dict[str, bool]:
-    if not hmac.compare_digest(request.password, ADMIN_PASSWORD):
+    if not ADMIN_PASSWORD or not hmac.compare_digest(request.password, ADMIN_PASSWORD):
         raise HTTPException(status_code=401, detail="Mistake")
     token, expires_at = _make_admin_session()
     forwarded_proto = http_request.headers.get("x-forwarded-proto", http_request.url.scheme)
@@ -329,10 +371,17 @@ class MoodOption(BaseModel):
 
 
 class BookResult(BaseModel):
+    id: int
     title: str
     author: str | None
     description: str | None
     cover_url: str | None
+    genres: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+
+
+class BookDescriptionResponse(BaseModel):
+    description: str | None
 
 
 class BookQuote(BaseModel):
@@ -372,6 +421,7 @@ class CatalogSearchResponse(BaseModel):
     search_id: int
     books: list[CatalogSearchBook]
     count: int
+    match_type: Literal["exact", "similar", "none"] = "none"
 
 
 class SearchRecommendation(BaseModel):
@@ -573,10 +623,17 @@ def get_result(mood_id: int = Query(gt=0)) -> MoodResult:
                     text(
                         """
                         SELECT m.name AS mood_name,
+                               b.id,
                                b.title,
                                b.author,
                                b.description,
-                               b.cover_url
+                               b.cover_url,
+                               COALESCE((SELECT array_agg(g.name ORDER BY g.name)
+                                         FROM book_genres AS bg JOIN genres AS g ON g.id = bg.genre_id
+                                         WHERE bg.book_id = b.id), ARRAY[]::varchar[]) AS genres,
+                               COALESCE((SELECT array_agg(k.name ORDER BY k.name)
+                                         FROM book_keywords AS bk JOIN keywords AS k ON k.id = bk.keyword_id
+                                         WHERE bk.book_id = b.id), ARRAY[]::varchar[]) AS keywords
                         FROM moods AS m
                         LEFT JOIN book_moods AS bm ON bm.mood_id = m.id
                         LEFT JOIN books AS b ON b.id = bm.book_id
@@ -592,22 +649,188 @@ def get_result(mood_id: int = Query(gt=0)) -> MoodResult:
         if not rows:
             raise HTTPException(status_code=404, detail="Mood not found.")
 
+        selected_mood = rows[0]["mood_name"]
+        if not any(row["title"] is not None for row in rows):
+            fallback_mood = MOOD_RECOMMENDATION_FALLBACKS.get(selected_mood, "Hopeful")
+            with engine.connect() as connection:
+                rows = list(connection.execute(
+                    text("""
+                        SELECT :selected_mood AS mood_name, b.id, b.title, b.author, b.description, b.cover_url,
+                               COALESCE((SELECT array_agg(g.name ORDER BY g.name)
+                                         FROM book_genres AS bg JOIN genres AS g ON g.id = bg.genre_id
+                                         WHERE bg.book_id = b.id), ARRAY[]::varchar[]) AS genres,
+                               COALESCE((SELECT array_agg(k.name ORDER BY k.name)
+                                         FROM book_keywords AS bk JOIN keywords AS k ON k.id = bk.keyword_id
+                                         WHERE bk.book_id = b.id), ARRAY[]::varchar[]) AS keywords
+                        FROM moods AS m
+                        JOIN book_moods AS bm ON bm.mood_id = m.id
+                        JOIN books AS b ON b.id = bm.book_id
+                        WHERE lower(m.name) = lower(:fallback_mood)
+                        ORDER BY b.title
+                        LIMIT 5
+                    """),
+                    {"selected_mood": selected_mood, "fallback_mood": fallback_mood},
+                ).mappings())
+            if not rows:
+                raise HTTPException(status_code=404, detail="No recommendations are available yet.")
+
         books = [
             BookResult(
+                id=row["id"],
                 title=row["title"],
                 author=row["author"],
                 description=row["description"],
                 cover_url=row["cover_url"],
+                genres=list(row["genres"] or []),
+                keywords=list(row["keywords"] or []),
             )
             for row in rows
             if row["title"] is not None
         ]
-        return MoodResult(mood=rows[0]["mood_name"], books=books)
+        return MoodResult(mood=selected_mood, books=books)
     except SQLAlchemyError as error:
         raise HTTPException(
             status_code=503,
             detail="Could not retrieve recommendations from the database.",
         ) from error
+
+
+@app.get("/api/books/{book_id}/description", response_model=BookDescriptionResponse)
+def get_book_description(book_id: int, language: Literal["en", "uk"] = "en") -> BookDescriptionResponse:
+    """Get a concise plot description for a catalog book, localized when possible."""
+    cache_key = (book_id, language)
+    if cache_key in _book_description_cache:
+        return BookDescriptionResponse(description=_book_description_cache[cache_key])
+
+    engine: Engine = app.state.database_engine
+    try:
+        with engine.connect() as connection:
+            book = connection.execute(
+                text("SELECT title, author, description FROM books WHERE id = :book_id"),
+                {"book_id": book_id},
+            ).mappings().first()
+        if not book:
+            raise HTTPException(status_code=404, detail="Book not found.")
+
+        description = (book["description"] or "").strip()
+        from_external_source = False
+        if not description:
+            query = f'intitle:"{book["title"]}"'
+            if book["author"]:
+                query += f' inauthor:"{book["author"]}"'
+            search_languages = [language, "en"] if language == "uk" else ["en"]
+            # Try both the exact-title/author query and a title-only query. Catalog
+            # titles often omit subtitles that are present in book metadata.
+            queries = [query, f'intitle:"{book["title"]}"']
+            for search_language in search_languages:
+                for search_query in queries:
+                    params = urlencode({"q": search_query, "maxResults": 8, "langRestrict": search_language})
+                    try:
+                        with urlopen(f"https://www.googleapis.com/books/v1/volumes?{params}", timeout=6) as response:
+                            payload = json.load(response)
+                        expected_title = book["title"].casefold()
+                        for volume in payload.get("items", []):
+                            info = volume.get("volumeInfo", {})
+                            title = (info.get("title") or "").casefold()
+                            candidate = (info.get("description") or "").strip()
+                            if candidate and (title == expected_title or expected_title in title or title in expected_title):
+                                description = re.sub(r"<[^>]*>", " ", candidate)
+                                description = re.sub(r"\s+", " ", description).strip()
+                                from_external_source = True
+                                break
+                        if description:
+                            break
+                    except (OSError, ValueError, json.JSONDecodeError):
+                        logging.info("Google Books lookup failed for catalog record %s", book_id)
+                if description:
+                    break
+
+        if not description:
+            try:
+                params = urlencode({"title": book["title"], "author": book["author"] or "", "limit": 5})
+                with urlopen(f"https://openlibrary.org/search.json?{params}", timeout=6) as response:
+                    search_result = json.load(response)
+                expected_title = book["title"].casefold()
+                for record in search_result.get("docs", []):
+                    if (record.get("title") or "").casefold() != expected_title:
+                        continue
+                    authors = [author.casefold() for author in record.get("author_name", [])]
+                    expected_author = (book["author"] or "").casefold()
+                    if expected_author and authors and not any(expected_author in author or author in expected_author for author in authors):
+                        continue
+                    work_key = record.get("key")
+                    if not work_key:
+                        continue
+                    with urlopen(f"https://openlibrary.org{work_key}.json", timeout=6) as response:
+                        work = json.load(response)
+                    source_description = work.get("description")
+                    description = source_description.get("value", "") if isinstance(source_description, dict) else source_description or ""
+                    description = re.sub(r"<[^>]*>", " ", description).strip()
+                    if description:
+                        from_external_source = True
+                        break
+            except (OSError, ValueError, json.JSONDecodeError):
+                logging.info("Open Library lookup failed for catalog record %s", book_id)
+
+        # Wikipedia often has a concise, well-known plot synopsis when bookstore
+        # metadata is missing. Search with title + author and accept title matches only.
+        if not description:
+            for wiki_language in (["uk", "en"] if language == "uk" else ["en"]):
+                try:
+                    params = urlencode({
+                        "action": "query", "list": "search", "srsearch": f'"{book["title"]}" {book["author"] or ""}',
+                        "srlimit": 5, "format": "json",
+                    })
+                    with urlopen(f"https://{wiki_language}.wikipedia.org/w/api.php?{params}", timeout=6) as response:
+                        search_result = json.load(response)
+                    expected_title = book["title"].casefold()
+                    for hit in search_result.get("query", {}).get("search", []):
+                        hit_title = re.sub(r"\s*\([^)]*\)$", "", hit.get("title", "")).casefold()
+                        if hit_title != expected_title:
+                            continue
+                        page_params = urlencode({"action": "query", "prop": "extracts", "exintro": 1, "explaintext": 1, "titles": hit["title"], "format": "json"})
+                        with urlopen(f"https://{wiki_language}.wikipedia.org/w/api.php?{page_params}", timeout=6) as response:
+                            page_data = json.load(response)
+                        pages = page_data.get("query", {}).get("pages", {})
+                        description = next((page.get("extract", "").strip() for page in pages.values() if page.get("extract")), "")
+                        if description:
+                            from_external_source = True
+                            break
+                    if description:
+                        break
+                except (OSError, ValueError, json.JSONDecodeError, KeyError):
+                    logging.info("Wikipedia lookup failed for catalog record %s", book_id)
+
+        if description and (from_external_source or language == "uk" and not re.search(r"[А-Яа-яІіЇїЄєҐґ]", description)):
+            configured_key = os.getenv("OPENAI_API_KEY", "").strip()
+            if configured_key and not configured_key.lower().startswith("your_"):
+                try:
+                    client = OpenAI(api_key=configured_key, timeout=12.0, max_retries=0)
+                    instruction = (
+                        "Write an original plot summary in 1-2 concise sentences, in Ukrainian. "
+                        "Use only facts stated in the source, add no details, and avoid quoting its wording."
+                        if language == "uk"
+                        else "Write an original plot summary in 1-2 concise sentences, in English. "
+                        "Use only facts stated in the source, add no details, and avoid quoting its wording."
+                    )
+                    translated = client.responses.create(
+                        model=os.getenv("OPENAI_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",
+                        instructions=instruction,
+                        input=f"{book['title']} by {book['author'] or 'unknown author'}\n\nSource description:\n{description[:1800]}",
+                        max_output_tokens=220,
+                    )
+                    description = (translated.output_text or "").strip() or description
+                except OpenAIError:
+                    logging.info("Book plot summary generation failed for catalog record %s", book_id)
+
+        description = description[:700].strip() or None
+        # Do not cache misses: external catalogues may be temporarily unavailable,
+        # and a later request should be able to recover the plot summary.
+        if description:
+            _book_description_cache[cache_key] = description
+        return BookDescriptionResponse(description=description)
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Could not retrieve this book description.") from error
 
 
 @app.get("/api/book-quotes", response_model=list[BookQuote])
@@ -805,3 +1028,8 @@ def get_dashboard_stats() -> DashboardStats:
             status_code=503,
             detail="Could not retrieve dashboard statistics from the database.",
         ) from error
+
+
+frontend_dist = Path(__file__).resolve().parent.parent / "frontend_dist"
+if (frontend_dist / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")

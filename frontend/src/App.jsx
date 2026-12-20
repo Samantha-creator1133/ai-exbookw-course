@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 const NAV_ITEMS = [
   { id: "overview", label: "Library Overview", icon: "⌂" },
@@ -11,7 +11,6 @@ const NAV_ITEMS = [
   { id: "lab", label: "Recommendation Lab", icon: "⚗" },
   { id: "analytics", label: "Analytics", icon: "⌁" },
   { id: "ai-insights", label: "AI Insights", icon: "✧" },
-  { id: "ai-librarian", label: "AI Librarian", icon: "⚿" },
   { id: "settings", label: "Settings", icon: "⚙" },
 ];
 
@@ -26,7 +25,6 @@ const PAGE_COPY = {
   lab: ["THE READING ROOM", "Recommendation Lab", "Explore the books connected to a selected mood in the catalog."],
   analytics: ["ARCHIVE LEDGER", "Analytics", "A live summary of requests, catalog size and recommendation outcomes."],
   "ai-insights": ["AI INSIGHTS", "Reading preferences", "A careful analysis of the moods, genres and stories readers seek."],
-  "ai-librarian": ["THE READING ROOM", "AI Librarian", "Ask for a story, explore the catalog and continue your conversation."],
   settings: ["THE DESK", "Settings", "Administrative preferences for The Secret Library."],
 };
 
@@ -35,6 +33,8 @@ const UK_UI = {
   "Reader Requests": "Запити читачів",
   "Book Catalog": "Каталог книг",
   "Book Search": "Пошук книг",
+  "STORY KEYWORDS": "КЛЮЧОВІ СЛОВА СЮЖЕТУ",
+  "No story keywords available.": "Ключові слова сюжету відсутні.",
   "Inspiring Quotes": "Надихаючі цитати",
   "WORDS TO KEEP": "СЛОВА, ЩО ЗАЛИШАЮТЬСЯ",
   "A moment between the pages": "Мить між сторінками",
@@ -52,11 +52,34 @@ const UK_UI = {
   "Recommendation Lab": "Лабораторія рекомендацій",
   Analytics: "Аналітика",
   "AI Insights": "AI-аналітика",
-  "AI Librarian": "AI-бібліотекар",
   Settings: "Налаштування",
   "The Library Archives": "Бібліотечний архів",
   "Reader's Journal": "Журнал читачів",
   "Books in the Archive": "Книги в архіві",
+  "MOOD EXPLORER": "ДОСЛІДЖЕННЯ НАСТРОЮ",
+  "Choose an atmosphere": "Оберіть атмосферу",
+  "Discover books that match the mood you have in mind.": "Знайдіть книги, що відповідають вашому настрою.",
+  "Choose a mood": "Оберіть настрій",
+  "Recommendations in this section are based on mood.": "У цьому розділі рекомендації формуються за настроєм.",
+  "Explore recommendations": "Переглянути рекомендації",
+  "MATCHING SHELF": "КНИГИ ЗА НАСТРОЄМ",
+  Recommendations: "Рекомендації",
+  "Books associated with the selected mood in the catalog.": "Книги з каталогу, пов’язані з обраним настроєм.",
+  "Searching recommendations": "Шукаємо рекомендації",
+  "No matching books found": "Відповідних книг не знайдено",
+  "There are no books associated with this mood in the current catalog.": "У каталозі поки немає книг із таким настроєм.",
+  "Author not recorded": "Автор не вказаний",
+  "ABOUT THIS BOOK": "ПРО КНИГУ",
+  "Loading plot summary…": "Завантажуємо короткий опис сюжету…",
+  "Could not load the plot summary.": "Не вдалося завантажити опис сюжету.",
+  "Plot summary is not available yet.": "Короткий опис сюжету поки недоступний.",
+  "CATALOG RECORD": "КНИГА З КОЛЕКЦІЇ",
+  "Book cover": "Обкладинка книги",
+  "Loading moods for the lab": "Завантажуємо настрої",
+  "No moods to explore": "Немає настроїв для перегляду",
+  "Could not retrieve moods from the database.": "Не вдалося завантажити настрої. Спробуйте ще раз.",
+  "Could not retrieve recommendations from the database.": "Не вдалося завантажити рекомендації. Спробуйте ще раз.",
+  "Mood not found.": "Настрій не знайдено.",
   "What would you like to read today?": "Що сьогодні хочете почитати?",
   "THE READING ROOM": "ЧИТАЛЬНА ЗАЛА",
   "Choose a mood, genre, or keywords to find books in the catalog.": "Оберіть настрій, жанр або ключові слова, щоб знайти книги в каталозі.",
@@ -78,6 +101,8 @@ const UK_UI = {
   "Try changing the mood, genre, or keywords.": "Спробуйте змінити настрій, жанр або ключові слова.",
   "FOUND IN THE ARCHIVE": "ЗНАЙДЕНО В АРХІВІ",
   "Matching books from the live catalog.": "Книги з каталогу, що відповідають пошуку.",
+  "SIMILAR STORIES": "СХОЖІ ІСТОРІЇ",
+  "These books match parts of your search, such as its mood, genre or keywords.": "Ці книги відповідають частині вашого запиту: настрою, жанру або ключовим словам.",
   "Books for you": "Книги для вас",
   "Analyze reading preferences": "Проаналізувати читацькі вподобання",
   "Exploring reader preferences and bookish stories…": "Досліджуємо читацькі вподобання та книжкові історії…",
@@ -104,11 +129,44 @@ const UK_UI = {
   "Language": "Мова",
 };
 
+const UK_MOODS = {
+  Adventurous: "Пригодницький", Ambitious: "Амбітний", Bittersweet: "Гірко-солодкий", Calm: "Спокійний", Celebratory: "Святковий",
+  Challenging: "Непростий", Charming: "Чарівний", Comforting: "Затишний", Contemplative: "Задумливий", Cozy: "Затишний",
+  Courageous: "Сміливий", Curious: "Допитливий", Dark: "Темний", Dazzling: "Приголомшливий", Dreamlike: "Сновидний",
+  Eerie: "Моторошний", Empowering: "Надихаючий", Enchanting: "Зачарований", Epic: "Епічний", Hopeful: "Сповнений надії",
+  Humorous: "Кумедний", Inspiring: "Надихаючий", Intense: "Напружений", Joyful: "Радісний", Lively: "Жвавий",
+  Longing: "Тужливий", Magical: "Магічний", Melancholic: "Меланхолійний", Mysterious: "Загадковий", Nostalgic: "Ностальгійний",
+  Optimistic: "Оптимістичний", Peaceful: "Мирний", Perilous: "Небезпечний", Philosophical: "Філософський", Playful: "Грайливий",
+  Romantic: "Романтичний", Satirical: "Сатиричний", Scary: "Страшний", Serene: "Безтурботний", Somber: "Похмурий",
+  Soulful: "Душевний", Suspenseful: "Напружений", Tense: "Напружений", Tender: "Ніжний", "Thought-provoking": "Спонукає до роздумів",
+  Thrilling: "Захопливий", Uplifting: "Піднесений", Whimsical: "Химерний", Wistful: "Мрійливо-сумний", "Wonder-filled": "Сповнений дива",
+};
+
+const UK_GENRES = {
+  Fantasy: "фентезі", Mystery: "детектив", Romance: "романтика", "Science Fiction": "наукова фантастика",
+  "Historical Fiction": "історична проза", Horror: "жахи", "Literary Fiction": "літературна проза",
+  "Young Adult": "підліткова література", Adventure: "пригоди", Thriller: "трилер", Contemporary: "сучасна проза",
+  "Contemporary Fiction": "сучасна проза", Fiction: "художня проза", Biography: "біографія", Nonfiction: "нонфікшн",
+  Crime: "кримінальна проза", Dystopian: "антиутопія", Historical: "історична проза",
+};
+
+const UK_KEYWORDS = {
+  Adventure: "пригоди", Animals: "тварини", Art: "мистецтво", Betrayal: "зрада", Childhood: "дитинство",
+  Courage: "мужність", Family: "родина", Friendship: "дружба", Grief: "втрата", Identity: "ідентичність",
+  Forest: "ліс", Justice: "справедливість", Love: "кохання", Magic: "магія", Memory: "пам’ять", Mystery: "таємниця",
+  Nature: "природа", Power: "влада", Rebellion: "опір", Survival: "виживання", War: "війна",
+  "Coming of age": "дорослішання", "Good vs evil": "боротьба добра і зла", "Human nature": "людська природа",
+  "Political intrigue": "політичні інтриги", Secrets: "таємниці", "Self-discovery": "самопізнання", "Time travel": "подорожі в часі",
+};
+
 function uiText(value, language) {
   return language === "uk" ? UK_UI[value] || value : value;
 }
 
-const CHAT_STORAGE_KEY = "secret-library-ai-chat";
+function moodText(value, language) {
+  return language === "uk" ? UK_MOODS[value] || value : value;
+}
+
 const READER_ID_STORAGE_KEY = "secret-library-reader-id";
 
 function getReaderId() {
@@ -120,40 +178,6 @@ function getReaderId() {
     return next;
   } catch {
     return window.crypto.randomUUID();
-  }
-}
-
-function normalizeChatActions(actions) {
-  if (!Array.isArray(actions)) return [];
-  return actions.map((action) => ({
-    ...action,
-    type: action?.type === "add_to_personal_library" ? "add_book_to_library" : action?.type,
-  })).filter((action) => ["add_book_to_library", "create_book_collection"].includes(action?.type) &&
-    typeof action.title === "string" &&
-    typeof action.action_id === "string").slice(0, 1).map((action) => ({
-      ...action,
-      books: Array.isArray(action.books) ? action.books.filter((book) => typeof book?.title === "string") : [],
-      status: ["pending", "confirmed", "cancelled", "expired", "failed"].includes(action.status) ? action.status : "pending",
-      error: typeof action.error === "string" ? action.error : "",
-    }));
-}
-
-function readStoredChat() {
-  try {
-    const saved = JSON.parse(window.sessionStorage.getItem(CHAT_STORAGE_KEY) || "null");
-    if (!saved || !Array.isArray(saved.messages)) return { threadId: null, messages: [] };
-    const messages = saved.messages.filter((item) =>
-      (item?.role === "user" || item?.role === "assistant") && typeof item.content === "string"
-    ).slice(-60).map((item) => ({
-      ...item,
-      actions: item.role === "assistant" ? normalizeChatActions(item.actions) : [],
-    }));
-    return {
-      threadId: typeof saved.threadId === "string" && saved.threadId.length <= 255 ? saved.threadId : null,
-      messages,
-    };
-  } catch {
-    return { threadId: null, messages: [] };
   }
 }
 
@@ -207,40 +231,6 @@ function EmptyState({ seal = "✧", title, children }) {
   );
 }
 
-function renderChatInline(text) {
-  const parts = text.split(/(\[[^\]]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*]+\*\*)/g);
-  return parts.map((part, index) => {
-    const link = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
-    if (link) return <a key={`link-${index}`} href={link[2]} target="_blank" rel="noopener noreferrer">{link[1]}</a>;
-    if (part.startsWith("**") && part.endsWith("**")) return <strong key={`bold-${index}`}>{part.slice(2, -2)}</strong>;
-    return part;
-  });
-}
-
-function ChatAnswer({ content }) {
-  const lines = content.replace(/\\([*_-])/g, "$1").split("\n");
-  const blocks = [];
-  for (let index = 0; index < lines.length;) {
-    if (!lines[index].trim()) { index += 1; continue; }
-    if (/^\s*[-*]\s+/.test(lines[index])) {
-      const items = [];
-      while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) {
-        items.push(lines[index].replace(/^\s*[-*]\s+/, ""));
-        index += 1;
-      }
-      blocks.push(<ul key={`list-${index}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderChatInline(item)}</li>)}</ul>);
-      continue;
-    }
-    const paragraph = [];
-    while (index < lines.length && lines[index].trim() && !/^\s*[-*]\s+/.test(lines[index])) {
-      paragraph.push(lines[index].trim());
-      index += 1;
-    }
-    blocks.push(<p key={`paragraph-${index}`}>{renderChatInline(paragraph.join(" "))}</p>);
-  }
-  return <div className="chat-answer">{blocks}</div>;
-}
-
 function formatDate(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
@@ -282,6 +272,25 @@ function Modal({ title, onClose, children }) {
       </section>
     </div>
   );
+}
+
+function BookDetailsModal({ book, language, onClose }) {
+  const storyKeywords = [...new Map((book.keywords || [])
+    .filter((keyword) => typeof keyword === "string" && keyword.trim())
+    .map((keyword) => [keyword.trim().toLocaleLowerCase(), keyword.trim()])).values()].slice(0, 5);
+
+  return <Modal title={book.title} onClose={onClose}>
+    <p className="eyebrow">{uiText("CATALOG RECORD", language)}</p>
+    <h2>{book.title}</h2>
+    <p className="modal-date">{book.author || uiText("Author not recorded", language)}</p>
+    {book.cover_url && <img className="modal-cover" src={book.cover_url} alt={`${uiText("Book cover", language)}: ${book.title}`} />}
+    <div className="detail-rule" />
+    <h3 className="modal-subhead">{uiText("STORY KEYWORDS", language)}</h3>
+    {storyKeywords.length ? <div className="detail-tags">{storyKeywords.map((keyword) => {
+      const normalizedKeyword = keyword.charAt(0).toUpperCase() + keyword.slice(1).toLowerCase();
+      return <span className="tag" key={keyword}>{language === "uk" ? UK_KEYWORDS[keyword] || UK_KEYWORDS[normalizedKeyword] || keyword : keyword}</span>;
+    })}</div> : <p className="book-description">{uiText("No story keywords available.", language)}</p>}
+  </Modal>;
 }
 
 function RequestTable({ rows, onOpen }) {
@@ -502,30 +511,10 @@ function AdminDashboard({ isReader, onLogout, language, onLanguageChange }) {
   const [bookSearchDraft, setBookSearchDraft] = useState({ mood: "", genre: "", keyword: "" });
   const [bookSearchState, setBookSearchState] = useState({ status: "idle", books: [], error: "" });
   const [insightsState, setInsightsState] = useState({ status: "idle", data: null, error: "" });
-  const [chatSession, setChatSession] = useState(readStoredChat);
-  const [chatDraft, setChatDraft] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
-  const [chatError, setChatError] = useState("");
-  const [chatActionBusyId, setChatActionBusyId] = useState(null);
-  const readerHiddenSections = ["overview", "requests", "keywords", "analytics", "ai-insights", "ai-librarian", "settings"];
+  const readerHiddenSections = ["overview", "requests", "keywords", "analytics", "ai-insights", "settings"];
   const visibleNavItems = isReader ? NAV_ITEMS.filter((item) => !readerHiddenSections.includes(item.id)) : NAV_ITEMS;
   const quotePageCount = Math.ceil(bookQuotes.length / 5);
   const visibleQuotes = bookQuotes.slice(quoteBatch * 5, quoteBatch * 5 + 5);
-  const chatHistoryRef = useRef(null);
-  const chatRequestInFlight = useRef(false);
-
-  useEffect(() => {
-    try {
-      window.sessionStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(chatSession));
-    } catch {
-      // The current chat remains usable if browser storage is unavailable.
-    }
-  }, [chatSession]);
-
-  useEffect(() => {
-    chatHistoryRef.current?.scrollTo({ top: chatHistoryRef.current.scrollHeight, behavior: "smooth" });
-  }, [chatSession.messages, chatBusy]);
-
   useEffect(() => {
     const syncSectionFromHash = () => {
       const section = window.location.hash.slice(1);
@@ -689,7 +678,7 @@ function AdminDashboard({ isReader, onLogout, language, onLanguageChange }) {
           keyword: bookSearchDraft.keyword.trim() || null,
         }),
       }).then(readJson);
-      setBookSearchState({ status: "success", books: Array.isArray(data.books) ? data.books : [], error: "" });
+      setBookSearchState({ status: "success", books: Array.isArray(data.books) ? data.books : [], matchType: data.match_type || "exact", error: "" });
       setSearchReload((key) => key + 1);
       setStatsReload((key) => key + 1);
     } catch (error) {
@@ -750,151 +739,6 @@ function AdminDashboard({ isReader, onLogout, language, onLanguageChange }) {
                     ? { errorTitle: "The archive is temporarily unavailable", error: "Could not reach the archive. Check your connection and try again." }
                     : { errorTitle: "Could not analyze the archive", error: "An error occurred during analysis. Please try again." };
       setInsightsState({ status: "error", data: null, ...errorDetails });
-    }
-  }
-
-  async function sendChatTurn(value, addUserMessage = true) {
-    const message = value.trim();
-    if (!message) {
-      setChatError("Enter a message before sending.");
-      return;
-    }
-    if (message.length > 4000) {
-      setChatError("Messages cannot exceed 4,000 characters.");
-      return;
-    }
-    if (chatRequestInFlight.current || chatBusy) return;
-    chatRequestInFlight.current = true;
-    if (addUserMessage) {
-      setChatSession((current) => ({
-        ...current,
-        messages: [...current.messages, { role: "user", content: message }].slice(-60),
-      }));
-    }
-    setChatDraft("");
-    setChatError("");
-    setChatBusy(true);
-    try {
-      const data = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message, thread_id: chatSession.threadId, reader_id: getReaderId(), language }),
-      }).then(readJson);
-      if (typeof data?.message !== "string" || !data.message.trim() || typeof data?.thread_id !== "string") {
-        throw new Error("INVALID_CHAT_RESPONSE");
-      }
-      setChatSession((current) => ({
-        threadId: data.thread_id,
-        messages: [...current.messages, {
-          role: "assistant",
-          content: data.message.trim(),
-          actions: normalizeChatActions(data.pending_actions),
-        }].slice(-60),
-      }));
-    } catch (error) {
-      const messageText = error?.status === 429
-        ? "Too many messages in a short time. Please wait and try again."
-        : error?.status === 409
-          ? "A response is already being prepared in this conversation. Please wait before sending another message."
-        : error?.message === "INVALID_RESPONSE_JSON" || error?.message === "INVALID_CHAT_RESPONSE"
-          ? "The service returned an unexpected response. Please try again."
-          : error?.message || "Could not reach the AI Librarian. Check your connection and try again.";
-      setChatError(messageText);
-    } finally {
-      chatRequestInFlight.current = false;
-      setChatBusy(false);
-    }
-  }
-
-  function startNewChat() {
-    setChatSession({ threadId: null, messages: [] });
-    setChatDraft("");
-    setChatError("");
-  }
-
-  function retryLastChatTurn() {
-    const lastUserMessage = [...chatSession.messages].reverse().find((item) => item.role === "user");
-    if (lastUserMessage) sendChatTurn(lastUserMessage.content, false);
-  }
-
-  function updateChatAction(messageIndex, actionIndex, updates) {
-    setChatSession((current) => ({
-      ...current,
-      messages: current.messages.map((item, index) => index !== messageIndex ? item : ({
-        ...item,
-        actions: item.actions.map((action, savedIndex) => savedIndex !== actionIndex ? action : ({
-          ...action,
-          ...updates,
-        })),
-      })),
-    }));
-  }
-
-  function settleKnownActionError(error, action) {
-    if (error?.status === 410 || error?.message?.includes("expired")) {
-      return { status: "expired", error: "" };
-    }
-    if (error?.status === 409 && error?.message?.includes("already confirmed")) {
-      return {
-        status: "confirmed",
-        resultStatus: action.type === "create_book_collection" ? "already_created" : "already_in_library",
-        error: "",
-      };
-    }
-    if (error?.status === 409 && error?.message?.includes("already cancelled")) {
-      return { status: "cancelled", error: "" };
-    }
-    return null;
-  }
-
-  async function confirmLibraryAction(messageIndex, actionIndex) {
-    const action = chatSession.messages[messageIndex]?.actions?.[actionIndex];
-    if (!action || action.status !== "pending" || chatActionBusyId) return;
-    setChatActionBusyId(action.action_id);
-    updateChatAction(messageIndex, actionIndex, { error: "" });
-    try {
-      const result = await fetch(`/api/ai/actions/${encodeURIComponent(action.action_id)}/confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reader_id: getReaderId() }),
-      }).then(readJson);
-      updateChatAction(messageIndex, actionIndex, {
-        status: result.status,
-        resultStatus: result.result_status,
-        error: "",
-      });
-    } catch (error) {
-      const knownError = settleKnownActionError(error, action);
-      updateChatAction(messageIndex, actionIndex, knownError || {
-        error: error?.message || "Could not complete this action. Please try again.",
-      });
-    } finally {
-      setChatActionBusyId(null);
-    }
-  }
-
-  async function cancelLibraryAction(messageIndex, actionIndex) {
-    const action = chatSession.messages[messageIndex]?.actions?.[actionIndex];
-    if (!action || action.status !== "pending" || chatActionBusyId) return;
-    setChatActionBusyId(action.action_id);
-    updateChatAction(messageIndex, actionIndex, { error: "" });
-    try {
-      const result = await fetch(`/api/ai/actions/${encodeURIComponent(action.action_id)}/cancel`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reader_id: getReaderId() }),
-      }).then(readJson);
-      updateChatAction(messageIndex, actionIndex, {
-        status: result.status,
-        error: "",
-      });
-    } catch (error) {
-      const knownError = settleKnownActionError(error, action);
-      updateChatAction(messageIndex, actionIndex, knownError || {
-        error: error?.message || "Could not cancel this action. Please try again.",
-      });
-    } finally {
-      setChatActionBusyId(null);
     }
   }
 
@@ -975,7 +819,7 @@ function AdminDashboard({ isReader, onLogout, language, onLanguageChange }) {
               {bookSearchState.status === "error" && <ErrorState message={bookSearchState.error} onRetry={searchCatalog} />}
               {bookSearchState.status === "success" && !bookSearchState.books.length && <EmptyState seal="⌕" title={uiText("No books found for these filters", language)}>{uiText("Try changing the mood, genre, or keywords.", language)}</EmptyState>}
               {bookSearchState.status === "success" && bookSearchState.books.length > 0 && <>
-                <SectionHeading eyebrow={uiText("FOUND IN THE ARCHIVE", language)} title={`${uiText("Books for you", language)} · ${bookSearchState.books.length}`} subtitle={uiText("Matching books from the live catalog.", language)} />
+                <SectionHeading eyebrow={uiText(bookSearchState.matchType === "similar" ? "SIMILAR STORIES" : "FOUND IN THE ARCHIVE", language)} title={`${uiText("Books for you", language)} · ${bookSearchState.books.length}`} subtitle={uiText(bookSearchState.matchType === "similar" ? "These books match parts of your search, such as its mood, genre or keywords." : "Matching books from the live catalog.", language)} />
                 <div className="book-grid">{bookSearchState.books.map((book) => <button className="book-card" key={book.id} onClick={() => setSelectedBook(book)}>
                   <span className="book-cover">{book.cover_url ? <img src={book.cover_url} alt={`Cover of ${book.title}`} loading="lazy" /> : <span className="cover-placeholder"><i>THE SECRET LIBRARY</i><strong>{book.title.slice(0, 1)}</strong><small>ARCHIVE EDITION</small></span>}</span>
                   <span className="book-card-copy"><strong>{book.title}</strong><small>{book.author || "Author not recorded"}</small><span className="tag-row">{(book.moods || []).map((mood) => <i className="tag tag--mood" key={mood}>{mood}</i>)}{(book.genres || []).map((genre) => <i className="tag" key={genre}>{genre}</i>)}</span></span>
@@ -1004,10 +848,10 @@ function AdminDashboard({ isReader, onLogout, language, onLanguageChange }) {
             {statsError ? <ErrorState message={statsError} onRetry={() => setStatsReload((key) => key + 1)} /> : statsLoading ? <Loading label="Loading keyword summary" /> : <div className="keyword-ledger"><span className="ledger-stamp">⌕</span><div><p className="eyebrow">UNIQUE TERMS RECORDED</p><strong>{stats?.keyword_count ?? "—"}</strong><p>Keyword names are not available from the current read-only API, so this view shows the live count only.</p></div></div>}
           </section>}
 
-          {activeSection === "lab" && <section className="lab-layout"><div className="panel lab-controls"><SectionHeading eyebrow="MOOD EXPLORER" title="Choose an atmosphere" subtitle="Discover books that match the mood you have in mind." />
-            {moodsError ? <ErrorState message={moodsError} onRetry={() => setMoodsReload((key) => key + 1)} /> : moodsLoading ? <Loading label="Loading moods for the lab" /> : moods.length ? <form onSubmit={(event) => { event.preventDefault(); setResultReload((key) => key + 1); }}><label className="field-label" htmlFor="lab-mood">Choose a mood</label><select id="lab-mood" value={selectedMoodId} onChange={(event) => setSelectedMoodId(event.target.value)}>{moods.map((mood) => <option key={mood.id} value={mood.id}>{mood.name}</option>)}</select><p className="field-hint">Recommendations in this section are based on mood.</p><button className="button button--gold lab-submit" type="submit">Explore recommendations <span>→</span></button></form> : <EmptyState seal="◌" title="No moods to explore" />}
-          </div><div className="panel lab-results"><SectionHeading eyebrow="MATCHING SHELF" title={result?.mood || "Recommendations"} subtitle="Books associated with the selected mood in the catalog." />
-            {resultLoading ? <Loading label="Searching recommendations" /> : resultError ? <ErrorState message={resultError} onRetry={() => setResultReload((key) => key + 1)} /> : result?.books?.length ? <div className="lab-book-list">{result.books.map((book, index) => <article className="lab-book" key={`${book.title}-${index}`}><span className="lab-book-index">{String(index + 1).padStart(2, "0")}</span><div><strong>{book.title}</strong><small>{book.author || "Author not recorded"}</small>{book.description && <p>{book.description}</p>}<span className="reason-line"><i>✦</i> Linked to the mood “{result.mood}” in the catalog.</span></div></article>)}</div> : <EmptyState seal="⚿" title="No matching books found">There are no books associated with this mood in the current catalog.</EmptyState>}
+          {activeSection === "lab" && <section className="lab-layout"><div className="panel lab-controls"><SectionHeading eyebrow={uiText("MOOD EXPLORER", language)} title={uiText("Choose an atmosphere", language)} subtitle={uiText("Discover books that match the mood you have in mind.", language)} />
+            {moodsError ? <ErrorState message={uiText(moodsError, language)} onRetry={() => setMoodsReload((key) => key + 1)} /> : moodsLoading ? <Loading label={uiText("Loading moods for the lab", language)} /> : moods.length ? <form onSubmit={(event) => { event.preventDefault(); setResultReload((key) => key + 1); }}><label className="field-label" htmlFor="lab-mood">{uiText("Choose a mood", language)}</label><select id="lab-mood" value={selectedMoodId} onChange={(event) => setSelectedMoodId(String(event.target.value))}>{moods.map((mood) => <option key={mood.id} value={mood.id}>{moodText(mood.name, language)}</option>)}</select><p className="field-hint">{uiText("Recommendations in this section are based on mood.", language)}</p><button className="button button--gold lab-submit" type="submit">{uiText("Explore recommendations", language)} <span>→</span></button></form> : <EmptyState seal="◌" title={uiText("No moods to explore", language)} />}
+          </div><div className="panel lab-results"><SectionHeading eyebrow={uiText("MATCHING SHELF", language)} title={moodText(result?.mood, language) || uiText("Recommendations", language)} subtitle={uiText("Books associated with the selected mood in the catalog.", language)} />
+            {resultLoading ? <Loading label={uiText("Searching recommendations", language)} /> : resultError ? <ErrorState message={uiText(resultError, language)} onRetry={() => setResultReload((key) => key + 1)} /> : result?.books?.length ? <div className="lab-book-list">{result.books.map((book, index) => <article className="lab-book" key={`${book.title}-${index}`}><span className="lab-book-index">{String(index + 1).padStart(2, "0")}</span><div><strong>{book.title}</strong><small>{book.author || uiText("Author not recorded", language)}</small>{book.description && <p>{book.description}</p>}</div></article>)}</div> : <EmptyState seal="⚿" title={uiText("No matching books found", language)}>{uiText("There are no books associated with this mood in the current catalog.", language)}</EmptyState>}
           </div></section>}
 
           {activeSection === "analytics" && <><section className="stats-grid" aria-label="Archive analytics">{statsError ? <div className="span-all"><ErrorState message={statsError} onRetry={() => setStatsReload((key) => key + 1)} /></div> : statsLoading ? <><Loading /><Loading /><Loading /></> : <>
@@ -1049,54 +893,6 @@ function AdminDashboard({ isReader, onLogout, language, onLanguageChange }) {
             </div>}
           </section>}
 
-          {activeSection === "ai-librarian" && <section className="panel ai-chat-panel">
-            <div className="ai-chat-notation"><span className="ai-chat-seal" aria-hidden="true">⚿</span><span>THE READING ROOM</span><i /><span>CATALOG ASSISTANT</span></div>
-            <SectionHeading eyebrow="AI LIBRARIAN · PRIVATE READING ROOM" title="Find your next story" subtitle="Ask about books, moods or genres. The librarian searches the live catalog." action={chatSession.messages.length > 0 && <button className="button button--quiet" type="button" onClick={startNewChat} disabled={chatBusy}>＋ New conversation</button>} />
-            <div className="ai-chat-history" ref={chatHistoryRef} aria-label="Conversation history" aria-live="polite">
-              {!chatSession.messages.length && !chatBusy && <div className="ai-chat-welcome"><span className="ai-chat-welcome-seal" aria-hidden="true">✦</span><h3>What kind of story are you looking for?</h3><p>Try a mood, a genre, a theme or a book detail. I’ll search the library catalogue and tell you what I find.</p><div className="ai-chat-prompts"><span>“A mysterious story with an old house”</span><span>“Show me books about self-discovery”</span></div></div>}
-              {chatSession.messages.map((item, index) => <article className={`chat-message chat-message--${item.role}`} key={`${item.role}-${index}`}>
-                <span className="chat-message-label">{item.role === "user" ? "YOU" : "AI LIBRARIAN"}</span>
-                {item.role === "assistant" ? <ChatAnswer content={item.content} /> : <p>{item.content}</p>}
-                {item.actions?.map((action, actionIndex) => {
-                  const actionIsBusy = chatActionBusyId === action.action_id;
-                  return <div className={`chat-action-card ${action.type === "create_book_collection" ? "chat-action-card--collection" : ""}`} key={action.action_id}>
-                    <div className="chat-action-card-content">
-                      {action.type === "add_book_to_library" && (action.cover_url && /^https?:\/\//i.test(action.cover_url)
-                        ? <img className="chat-action-cover" src={action.cover_url} alt={`Cover of ${action.title}`} loading="lazy" referrerPolicy="no-referrer" />
-                        : <span className="chat-action-cover chat-action-cover--empty" aria-hidden="true">✧</span>)}
-                      <div className="chat-action-copy">
-                        <span className="chat-action-eyebrow">{action.type === "create_book_collection" ? "NEW COLLECTION" : "ADD TO LIBRARY"}</span>
-                        <strong>{action.title}</strong>
-                        {action.author && <small>{action.author}</small>}
-                        <p className="chat-action-description">{action.action_description}</p>
-                        {action.type === "add_book_to_library" && action.book_description && <p className="chat-action-book-description">{action.book_description}</p>}
-                        {action.type === "create_book_collection" && <>
-                          <span className="chat-action-count">Books in collection: {action.books.length}</span>
-                          <ul className="chat-action-books">{action.books.map((book) => <li key={book.id}>{book.title}{book.author ? ` — ${book.author}` : ""}</li>)}</ul>
-                        </>}
-                      </div>
-                    </div>
-                    {action.error && <p className="chat-action-error" role="alert">{action.error}</p>}
-                    {action.status === "pending" ? <>
-                      {actionIsBusy && <p className="chat-action-loading" role="status"><span className="chat-typing-mark" aria-hidden="true">✧</span> Processing…</p>}
-                      <div className="chat-action-buttons">
-                        <button className="button button--gold" type="button" onClick={() => confirmLibraryAction(index, actionIndex)} disabled={Boolean(chatActionBusyId)}>{actionIsBusy ? "Confirming…" : "Confirm"}</button>
-                        <button className="button button--quiet" type="button" onClick={() => cancelLibraryAction(index, actionIndex)} disabled={Boolean(chatActionBusyId)}>Cancel</button>
-                      </div>
-                    </> : <p className={`chat-action-result chat-action-result--${action.status}`} role="status">{action.status === "cancelled" ? "Action cancelled." : action.status === "expired" ? "This action expired. Ask the AI to prepare it again." : action.status === "failed" ? "The action could not be completed." : action.type === "create_book_collection" ? "Collection created in your personal library." : action.resultStatus === "already_in_library" ? "This book is already in your library." : "Book added to your library."}</p>}
-                  </div>;
-                })}
-              </article>)}
-              {chatBusy && <article className="chat-message chat-message--assistant chat-message--pending" role="status"><span className="chat-message-label">AI LIBRARIAN</span><p><span className="chat-typing-mark" aria-hidden="true">✧</span> Checking the shelves…</p></article>}
-            </div>
-            {chatError && <div className="chat-error" role="alert"><span>!</span><p>{chatError}</p><button className="button button--quiet" type="button" onClick={retryLastChatTurn} disabled={chatBusy}>Try again</button></div>}
-            <form className="ai-chat-composer" onSubmit={(event) => { event.preventDefault(); sendChatTurn(chatDraft); }}>
-              <label className="sr-only" htmlFor="ai-chat-message">Your message to AI Librarian</label>
-              <textarea id="ai-chat-message" value={chatDraft} maxLength={4000} rows={3} placeholder="Write to the librarian…" onChange={(event) => setChatDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); sendChatTurn(chatDraft); } }} disabled={chatBusy} />
-              <div className="ai-chat-composer-footer"><span>Catalog answers come from the live archive.</span><span>{chatDraft.length}/4000</span><button className="button button--gold" type="submit" disabled={chatBusy || !chatDraft.trim()}><span aria-hidden="true">↗</span> Send</button></div>
-            </form>
-          </section>}
-
           {activeSection === "settings" && <section className="panel collection-panel"><SectionHeading eyebrow="THE ARCHIVIST'S DESK" title="Settings" subtitle="Connection status for the live service." />
             <div className={`settings-status ${hasApiError ? "settings-status--error" : ""}`}><span className="connection-dot" /><div><strong>{apiStatus}</strong><p>{hasApiError ? "At least one service endpoint returned an error. Check the affected section and retry." : "Status is inferred from the live summary, request and mood endpoints."}</p></div><button className="button button--quiet" onClick={refreshArchive}>Check again</button></div>
             <div className="collection-note"><span>ⓘ</span><p>Account preferences and catalog editing are not exposed by the current backend API.</p></div>
@@ -1106,7 +902,7 @@ function AdminDashboard({ isReader, onLogout, language, onLanguageChange }) {
       </main>
 
       {selectedRequest && <Modal title={`Request ${selectedRequest.id}`} onClose={() => setSelectedRequest(null)}><p className="eyebrow">READER JOURNAL · ENTRY №{selectedRequest.id}</p><h2>{selectedRequest.matched_mood || "Unmatched request"}</h2><p className="modal-date">{formatDate(selectedRequest.created_at)}</p><div className="detail-rule" /><dl className="detail-list"><div><dt>Reader</dt><dd>{selectedRequest.username ? `@${selectedRequest.username.replace(/^@/, "")}` : "Anonymous reader"}</dd></div><div><dt>Original request</dt><dd>“{selectedRequest.mood_text}”</dd></div><div><dt>Genre</dt><dd>{selectedRequest.genre_text || "Not recorded"}</dd></div><div><dt>Keyword</dt><dd>{selectedRequest.keyword_text || "Not recorded"}</dd></div></dl><h3 className="modal-subhead">Recommended books</h3>{selectedRequest.recommendations?.length ? <div className="modal-book-list">{selectedRequest.recommendations.map((book, index) => <p key={`${book.title}-${index}`}><strong>{book.title}</strong>{book.author && <span> — {book.author}</span>}</p>)}</div> : <p className="no-result">No books were found for this request.</p>}</Modal>}
-      {selectedBook && <Modal title={selectedBook.title} onClose={() => setSelectedBook(null)}><p className="eyebrow">CATALOG RECORD</p><h2>{selectedBook.title}</h2><p className="modal-date">{selectedBook.author || "Author not recorded"}</p>{selectedBook.cover_url && <img className="modal-cover" src={selectedBook.cover_url} alt={`Cover of ${selectedBook.title}`} />}<div className="detail-rule" />{selectedBook.description && <p className="book-description">{selectedBook.description}</p>}<div className="detail-tags">{(selectedBook.moods || []).map((mood) => <span className="tag tag--mood" key={mood}>{mood}</span>)}</div></Modal>}
+      {selectedBook && <BookDetailsModal book={selectedBook} language={language} onClose={() => setSelectedBook(null)} />}
     </div>
   );
 }

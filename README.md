@@ -10,13 +10,23 @@ ExcitedBookWorm — Telegram-бот на Python та aiogram 3.x, який до�
 cp .env.example .env
 ```
 
-Відкрийте `.env` і задайте `BOT_TOKEN`, `DATABASE_URL` та справжній `OPENAI_API_KEY`. Для моделі можна задати `OPENAI_MODEL`; стандартне значення — `gpt-6-luna`.
+Відкрийте `.env` і задайте `BOT_TOKEN`, `DATABASE_URL`, `ADMIN_PASSWORD` та справжній `OPENAI_API_KEY`. Для стабільних сесій адміністратора задайте довгий випадковий `ADMIN_SESSION_SECRET`. Для моделі можна задати `OPENAI_MODEL`; стандартне значення — `gpt-6-luna`.
 
 ```env
 BOT_TOKEN=ваш_токен_від_BotFather
 ```
 
 Не додавайте `.env` до Git і не публікуйте токен. Файл уже виключений через `.gitignore`.
+
+## Розгортання на Render
+
+У корені є `render.yaml` для Render Blueprint. Він створює Docker web service: FastAPI обслуговує API та зібраний React frontend з одного origin. Окремий background worker запускає Telegram-бота. Compose-конфігурація залишається для локального запуску.
+
+Під час створення Blueprint задайте секрети `DATABASE_URL`, `OPENAI_API_KEY`, `ADMIN_PASSWORD` і `BOT_TOKEN`. Worker успадковує `DATABASE_URL` від API-сервісу. Render автоматично генерує `ADMIN_SESSION_SECRET`; `OPENAI_MODEL` має значення `gpt-6-luna`. Залиште `OPENAI_API_KEY` заданим для AI-функцій.
+
+Вкажіть URL уже підготовленої Neon DB. Для нової порожньої бази спочатку виконайте `db/schema.sql`; під час запуску API застосує додаткові зміни через `initialize_search_schema`. API слухає Render `PORT` на `0.0.0.0`. `/health` перевіряє процес, а `/ready` додатково перевіряє з'єднання з базою.
+
+Dockerfile збирає React через Node stage і копіює результат у Python image. Render запускає API командою `python -m app.render_api`; worker запускає бота командою `python -m app.main`.
 
 ## Аналіз читацьких трендів
 
