@@ -24,7 +24,7 @@ BOT_TOKEN=ваш_токен_від_BotFather
 
 Під час створення Blueprint задайте секрети `DATABASE_URL`, `OPENAI_API_KEY`, `ADMIN_PASSWORD` і `BOT_TOKEN`. Worker успадковує `DATABASE_URL` від API-сервісу. Render автоматично генерує `ADMIN_SESSION_SECRET`; `OPENAI_MODEL` має значення `gpt-6-luna`. Залиште `OPENAI_API_KEY` заданим для AI-функцій.
 
-Вкажіть URL уже підготовленої Neon DB. Для нової порожньої бази спочатку виконайте `db/schema.sql`; під час запуску API застосує додаткові зміни через `initialize_search_schema`. API слухає Render `PORT` на `0.0.0.0`, а `/health` перевіряє доступність і процесу, і бази даних.
+Вкажіть URL уже підготовленої Neon DB. Для нової порожньої бази спочатку виконайте `db/schema.sql`; під час запуску API застосує додаткові зміни через `initialize_search_schema`. API слухає Render `PORT` на `0.0.0.0`. `/health` перевіряє процес, а `/ready` додатково перевіряє з'єднання з базою.
 
 Dockerfile збирає React через Node stage і копіює результат у Python image. Render запускає API командою `python -m app.render_api`; worker запускає бота командою `python -m app.main`.
 

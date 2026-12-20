@@ -179,21 +179,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if not database_url:
         raise RuntimeError("Set DATABASE_URL in the environment or project .env file.")
 
-    url = make_url(database_url)
-    if url.drivername in {"postgres", "postgresql"}:
-        url = url.set(drivername="postgresql+psycopg")
-
-    engine = create_engine(
-        url,
-        pool_pre_ping=True,
-        connect_args={"connect_timeout": 10},
-    )
-    app.state.database_engine = engine
+    engine: Engine | None = None
     expiration_task: asyncio.Task[None] | None = None
     try:
+        url = make_url(database_url)
+        if url.drivername in {"postgres", "postgresql"}:
+            url = url.set(drivername="postgresql+psycopg")
+
+        engine = create_engine(
+            url,
+            pool_pre_ping=True,
+            connect_args={"connect_timeout": 10},
+        )
+        app.state.database_engine = engine
         initialize_search_schema(engine)
         expiration_task = asyncio.create_task(_expire_pending_actions_periodically(engine))
         yield
+    except SQLAlchemyError:
+        raise RuntimeError("Database configuration or connection is unavailable.") from None
     finally:
         if expiration_task is not None:
             expiration_task.cancel()
@@ -201,7 +204,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await expiration_task
             except asyncio.CancelledError:
                 pass
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
 
 
 async def _expire_pending_actions_periodically(engine: Engine) -> None:
@@ -222,14 +226,20 @@ app = FastAPI(lifespan=lifespan)
 
 @app.get("/health", include_in_schema=False)
 def health_check() -> dict[str, str]:
-    """Check that the API process and its Neon database connection are ready."""
+    """Report that the API process is responding without exposing server details."""
+    return {"status": "ok", "service": "The Secret Library"}
+
+
+@app.get("/ready", include_in_schema=False)
+def readiness_check() -> dict[str, str]:
+    """Check that the API can also reach its Neon database."""
     engine: Engine = app.state.database_engine
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
     except SQLAlchemyError as error:
         raise HTTPException(status_code=503, detail="Database connection is unavailable.") from error
-    return {"status": "ok"}
+    return {"status": "ok", "service": "The Secret Library"}
 
 
 def _make_admin_session() -> tuple[str, int]:
