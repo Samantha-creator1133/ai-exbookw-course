@@ -185,7 +185,8 @@ def save_web_book_search(
             },
         ).scalar_one()
 
-        rows = connection.execute(
+        search_parameters = {"mood": mood, "genre": genre, "keyword": keyword}
+        rows = list(connection.execute(
             text(
                 """
                 SELECT b.id, b.title, b.author, b.description, b.cover_url,
@@ -224,8 +225,63 @@ def save_web_book_search(
                 LIMIT 20
                 """
             ),
-            {"mood": mood, "genre": genre, "keyword": keyword},
-        ).mappings()
+            search_parameters,
+        ).mappings())
+
+        match_type = "exact"
+        if not rows:
+            # Relax the AND search to OR across the reader's original filters.
+            # This only suggests books that share at least one catalog tag.
+            rows = list(connection.execute(text("""
+                SELECT b.id, b.title, b.author, b.description, b.cover_url,
+                       COALESCE((
+                           SELECT array_agg(m.name ORDER BY m.name)
+                           FROM book_moods AS bm JOIN moods AS m ON m.id = bm.mood_id
+                           WHERE bm.book_id = b.id
+                       ), ARRAY[]::varchar[]) AS moods,
+                       COALESCE((
+                           SELECT array_agg(g.name ORDER BY g.name)
+                           FROM book_genres AS bg JOIN genres AS g ON g.id = bg.genre_id
+                           WHERE bg.book_id = b.id
+                       ), ARRAY[]::varchar[]) AS genres,
+                       COALESCE((
+                           SELECT array_agg(k.name ORDER BY k.name)
+                           FROM book_keywords AS bk JOIN keywords AS k ON k.id = bk.keyword_id
+                           WHERE bk.book_id = b.id
+                       ), ARRAY[]::varchar[]) AS keywords,
+                       (CASE WHEN CAST(:mood AS TEXT) IS NOT NULL AND EXISTS (
+                           SELECT 1 FROM book_moods AS bm JOIN moods AS m ON m.id = bm.mood_id
+                           WHERE bm.book_id = b.id
+                             AND lower(m.name) LIKE '%' || lower(CAST(:mood AS TEXT)) || '%'
+                       ) THEN 1 ELSE 0 END
+                       + CASE WHEN CAST(:genre AS TEXT) IS NOT NULL AND EXISTS (
+                           SELECT 1 FROM book_genres AS bg JOIN genres AS g ON g.id = bg.genre_id
+                           WHERE bg.book_id = b.id
+                             AND lower(g.name) LIKE '%' || lower(CAST(:genre AS TEXT)) || '%'
+                       ) THEN 1 ELSE 0 END
+                       + CASE WHEN CAST(:keyword AS TEXT) IS NOT NULL AND EXISTS (
+                           SELECT 1 FROM book_keywords AS bk JOIN keywords AS k ON k.id = bk.keyword_id
+                           WHERE bk.book_id = b.id
+                             AND lower(k.name) LIKE '%' || lower(CAST(:keyword AS TEXT)) || '%'
+                       ) THEN 1 ELSE 0 END) AS relevance
+                FROM books AS b
+                WHERE (CAST(:mood AS TEXT) IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM book_moods AS bm JOIN moods AS m ON m.id = bm.mood_id
+                    WHERE bm.book_id = b.id
+                      AND lower(m.name) LIKE '%' || lower(CAST(:mood AS TEXT)) || '%'
+                )) OR (CAST(:genre AS TEXT) IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM book_genres AS bg JOIN genres AS g ON g.id = bg.genre_id
+                    WHERE bg.book_id = b.id
+                      AND lower(g.name) LIKE '%' || lower(CAST(:genre AS TEXT)) || '%'
+                )) OR (CAST(:keyword AS TEXT) IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM book_keywords AS bk JOIN keywords AS k ON k.id = bk.keyword_id
+                    WHERE bk.book_id = b.id
+                      AND lower(k.name) LIKE '%' || lower(CAST(:keyword AS TEXT)) || '%'
+                ))
+                ORDER BY relevance DESC, b.title
+                LIMIT 20
+            """), search_parameters).mappings())
+            match_type = "similar" if rows else "none"
 
         books = [
             {
@@ -251,7 +307,7 @@ def save_web_book_search(
                 {"search_id": search_id, "book_id": book["id"], "position": position},
             )
 
-    return {"search_id": search_id, "books": books, "count": len(books)}
+    return {"search_id": search_id, "books": books, "count": len(books), "match_type": match_type}
 
 
 def expire_pending_actions(engine: Engine) -> int:
