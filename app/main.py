@@ -174,7 +174,7 @@ async def main() -> None:
 
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
-        raise RuntimeError("Задайте DATABASE_URL у файлі .env.")
+        raise RuntimeError("Задайте DATABASE_URL у змінних середовища або файлі .env.")
 
     url = make_url(database_url)
     if url.drivername in {"postgres", "postgresql"}:

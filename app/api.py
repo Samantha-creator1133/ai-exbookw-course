@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import AsyncIterator, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.staticfiles import StaticFiles
 from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAI, OpenAIError, RateLimitError
 from pydantic import BaseModel, Field, UUID4, field_validator
 from sqlalchemy import create_engine, text
@@ -176,7 +177,7 @@ def _get_database_url() -> str | None:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     database_url = _get_database_url()
     if not database_url:
-        raise RuntimeError("Set DATABASE_URL in the .env file.")
+        raise RuntimeError("Set DATABASE_URL in the environment or project .env file.")
 
     url = make_url(database_url)
     if url.drivername in {"postgres", "postgresql"}:
@@ -219,6 +220,18 @@ async def _expire_pending_actions_periodically(engine: Engine) -> None:
 app = FastAPI(lifespan=lifespan)
 
 
+@app.get("/health", include_in_schema=False)
+def health_check() -> dict[str, str]:
+    """Check that the API process and its Neon database connection are ready."""
+    engine: Engine = app.state.database_engine
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as error:
+        raise HTTPException(status_code=503, detail="Database connection is unavailable.") from error
+    return {"status": "ok"}
+
+
 def _make_admin_session() -> tuple[str, int]:
     expires_at = int(time.time()) + ADMIN_SESSION_SECONDS
     nonce = secrets.token_urlsafe(24)
@@ -250,6 +263,7 @@ def _has_valid_admin_session(request: Request) -> bool:
 async def require_admin_session(request: Request, call_next):
     if (
         request.url.path.startswith("/api/")
+        and request.url.path != "/api/health"
         and request.url.path not in AUTH_EXEMPT_PATHS
         and request.url.path not in READER_ACCESS_PATHS
         and not (request.method == "GET" and re.fullmatch(r"/api/books/\d+/description", request.url.path))
@@ -1004,3 +1018,8 @@ def get_dashboard_stats() -> DashboardStats:
             status_code=503,
             detail="Could not retrieve dashboard statistics from the database.",
         ) from error
+
+
+frontend_dist = Path(__file__).resolve().parent.parent / "frontend_dist"
+if (frontend_dist / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")
